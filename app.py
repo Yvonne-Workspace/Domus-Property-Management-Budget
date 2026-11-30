@@ -4076,6 +4076,7 @@ def generate_excel(state: dict) -> BytesIO:
     bills = pq_bill_lines(state)
     inside = reserve_inside_levy(state) and reserve_contribution(state) > 0.5
     pq["B3"] = "Monthly"
+    pq["B3"].font = Font(bold=True, size=11, color=NAVY)
     name_to_budget = {
         "Levies": f"BUDGET!G{approved_row}" if approved_row else (f"BUDGET!G{levy_rows['ordinary']}" if levy_rows.get("ordinary") else None),
         "CSOS": f"BUDGET!G{levy_rows['csos']}" if levy_rows.get("csos") else None,
@@ -4089,167 +4090,257 @@ def generate_excel(state: dict) -> BytesIO:
     for name, _yearly, _split in bills:
         if name in named_rows and name not in name_to_budget:
             name_to_budget[name] = f"BUDGET!G{named_rows[name]}"
-    count_bills = [(n, y, s) for n, y, s in bills if s == "count"]
-    will_col = 7 if inside else 5
-    levy_change_col = will_col + 1
-    reserve_change_col = levy_change_col + 1
-    total_change_col = reserve_change_col + 1
-    change_col = levy_change_col
-    ordinary_col = 5 if inside else None
-    reserve_split_col = 6 if inside else None
-    count_col = {}
-    for j, (name, _y, _s) in enumerate(count_bills):
-        count_col[name] = total_change_col + 1 + j
-    bill_start = total_change_col + 1 + len(count_bills)
-    headers = ["#", "Unit", "PQ", "Pay now"]
-    if inside:
-        headers += ["Ordinary levy", "Reserve fund"]
-    headers += ["Will pay this year", "Levy change", "Reserve change", "Total change"]
-    headers += [("Boathouse no." if facility_kind(n) == "boathouse" else "Boatport no.") for n, _y, _s in count_bills]
-    headers += [n for n, _, _s in bills] + ["Total"]
-    for i, h in enumerate(headers, 1):
-        cell = pq.cell(6, i, h)
-        fill(cell, NAVY)
-        cell.font = Font(bold=True, color="FFFFFF")
-    pq["A3"] = (
-        "Ordinary levy and Reserve fund are the two parts of the one levy. Levy change is the ordinary levy only. Reserve change is this year's reserve minus last year's. Total change is those two added."
-        if inside else
-        "Levy change is the ordinary levy only. Reserve change is this year's reserve minus last year's. Total change is those two added. These three are not in the Total again."
-    )
-    pq["A3"].font = Font(italic=True, size=9, color="666666")
-    for j, (name, yearly, split) in enumerate(bills):
-        col = bill_start + j
-        pq.cell(3, col, name)
-        fill(pq.cell(3, col), NAVY)
-        pq.cell(3, col).font = Font(bold=True, color="FFFFFF")
-        src = name_to_budget.get(name)
-        if src:
-            pq.cell(4, col, f"={src}")
-        else:
-            pq.cell(4, col, float(yearly or 0) / 12)
-        pq.cell(4, col).number_format = MONEY
-        fill(pq.cell(4, col), YELLOW)
-        if split == "equal":
-            note = "equal / unit"
-        elif split == "count":
-            note = "only where the number is above 0"
-        elif split == "csos":
-            note = "2% of (levy − R500), max R40"
-        else:
-            note = "× PQ"
-        pq.cell(5, col, note)
-        pq.cell(5, col).font = Font(italic=True, size=8, color="666666")
-    levy_col = bill_start + next((j for j, (name, _, _) in enumerate(bills) if name == "Levies"), 0)
-    levy_letter = get_column_letter(levy_col)
-    will_letter = get_column_letter(will_col)
-    fml(pq.cell(4, 4), "IF(PayNow=0,IF(OrdinaryActual=0,0,OrdinaryActual/12),PayNow/12)")
-    pq.cell(5, 4, "whole complex, what they pay now")
-    pq.cell(5, 4).font = Font(italic=True, size=8, color="666666")
-    if inside:
-        fml(pq.cell(4, reserve_split_col), "RESERVE!D7")
-        fml(pq.cell(4, ordinary_col), f"{levy_letter}4-{get_column_letter(reserve_split_col)}4")
-        pq.cell(5, ordinary_col, "running costs, this year")
-        pq.cell(5, reserve_split_col, "inside the levy, this year")
-        for col in (ordinary_col, reserve_split_col):
-            pq.cell(5, col).font = Font(italic=True, size=8, color="666666")
-        fml(pq.cell(4, will_col), f"{get_column_letter(ordinary_col)}4+{get_column_letter(reserve_split_col)}4")
-    else:
-        fml(pq.cell(4, will_col), f"{levy_letter}4")
-    pq.cell(5, will_col, "whole complex, this year")
-    pq.cell(5, will_col).font = Font(italic=True, size=8, color="666666")
-    if inside:
-        fml(pq.cell(4, levy_change_col), f"{get_column_letter(ordinary_col)}4-D4")
-    else:
-        fml(pq.cell(4, levy_change_col), f"{will_letter}4-D4")
-    pq.cell(5, levy_change_col, "levy, this year − what they pay now")
-    pq.cell(5, levy_change_col).font = Font(italic=True, size=8, color="666666")
-    fml(pq.cell(4, reserve_change_col), "RESERVE!D7-RESERVE!C6/12")
-    pq.cell(5, reserve_change_col, "reserve, this year − last year")
-    pq.cell(5, reserve_change_col).font = Font(italic=True, size=8, color="666666")
-    fml(pq.cell(4, total_change_col), f"{get_column_letter(levy_change_col)}4+{get_column_letter(reserve_change_col)}4")
-    pq.cell(5, total_change_col, "levy change + reserve change")
-    pq.cell(5, total_change_col).font = Font(italic=True, size=8, color="666666")
+
+    def _sheet_monthly(ref):
+        if not ref:
+            return None, None
+        if ref.startswith("BUDGET!G"):
+            return ref, "BUDGET!D" + ref[len("BUDGET!G"):] + "/12"
+        if ref == "RESERVE!D7":
+            return ref, "RESERVE!C6/12"
+        return ref, None
+
+    def _link(cell, formula):
+        fml(cell, formula)
+
     units = state.get("pq") or [{"Unit": "UNIT-1", "PQ": 1.0}]
     n_units = max(len(units), 1)
-    last_u = 6 + len(units)
-    first_amt, last_amt = bill_start, bill_start - 1 + len(bills)
+    ordinary = {"pay": 5, "chg": 6, "will": 7}
+    reserve_g = {"pay": 9, "chg": 10, "will": 11}
+    extra_blocks = []
+    cursor = 13
+    for name, yearly, split in bills:
+        if name in ("Levies", "Reserve Fund", "CSOS"):
+            continue
+        extra_blocks.append({
+            "name": name, "yearly": float(yearly or 0), "split": split,
+            "pay": cursor, "chg": cursor + 1, "will": cursor + 2,
+        })
+        cursor += 4
+    invoice = []
+    for name, yearly, split in bills:
+        if name == "CSOS":
+            split = "csos"
+        invoice.append({"name": name, "yearly": float(yearly or 0), "split": split, "col": cursor})
+        cursor += 1
+    total_col = cursor
+    cursor += 2
+    increase_col = cursor
+    by_inv = {it["name"]: it for it in invoice}
+    levy_inv = by_inv.get("Levies")
+    first_data = 8
+    last_u = 7 + len(units)
+    tot_row = last_u + 1
+    pq["A3"] = (
+        "Levy change is the ordinary levy only. Reserve change is this year's reserve minus last year's. "
+        "Total increase is only the change: the levy, CSOS and the reserve"
+        + (", and each fixed charge such as insurance or electricity." if extra_blocks else ".")
+        + " It is not added again into the Total. The Total on the right is the bill."
+    )
+    pq["A3"].font = Font(italic=True, size=9, color="666666")
+    pq["A3"].alignment = Alignment(wrap_text=True, vertical="center")
+    pq.row_dimensions[3].height = 32
+    if levy_inv:
+        src = name_to_budget.get("Levies")
+        if src:
+            _link(pq.cell(4, levy_inv["col"]), src)
+        else:
+            _link(pq.cell(4, levy_inv["col"]), str(float(levy_inv["yearly"] or 0) / 12.0))
+        if inside:
+            _link(pq.cell(4, ordinary["will"]), f"{get_column_letter(levy_inv['col'])}4-RESERVE!D7")
+        else:
+            _link(pq.cell(4, ordinary["will"]), f"{get_column_letter(levy_inv['col'])}4")
+    else:
+        _link(pq.cell(4, ordinary["will"]), "0")
+    _link(pq.cell(4, ordinary["pay"]), "IF(PayNow=0,IF(OrdinaryActual=0,0,OrdinaryActual/12),PayNow/12)")
+    _link(pq.cell(4, ordinary["chg"]), f"{get_column_letter(ordinary['will'])}4-{get_column_letter(ordinary['pay'])}4")
+    _link(pq.cell(4, reserve_g["pay"]), "RESERVE!C6/12")
+    _link(pq.cell(4, reserve_g["will"]), "RESERVE!D7")
+    _link(pq.cell(4, reserve_g["chg"]), f"{get_column_letter(reserve_g['will'])}4-{get_column_letter(reserve_g['pay'])}4")
+    if "Reserve Fund" in by_inv:
+        _link(pq.cell(4, by_inv["Reserve Fund"]["col"]), "RESERVE!D7")
+    for block in extra_blocks:
+        will_ref, pay_ref = _sheet_monthly(name_to_budget.get(block["name"]))
+        if will_ref:
+            _link(pq.cell(4, block["will"]), will_ref)
+        else:
+            _link(pq.cell(4, block["will"]), str(block["yearly"] / 12.0))
+        if pay_ref:
+            _link(pq.cell(4, block["pay"]), pay_ref)
+        else:
+            _link(pq.cell(4, block["pay"]), "0")
+        _link(pq.cell(4, block["chg"]), f"{get_column_letter(block['will'])}4-{get_column_letter(block['pay'])}4")
+        inv = by_inv.get(block["name"])
+        if inv:
+            _link(pq.cell(4, inv["col"]), f"{get_column_letter(block['will'])}4")
+    captions = {
+        ordinary["pay"]: "whole complex, what they pay now",
+        ordinary["chg"]: "levy, this year − what they pay now",
+        ordinary["will"]: "whole complex, this year",
+        reserve_g["pay"]: "reserve, last year",
+        reserve_g["chg"]: "reserve, this year − last year",
+        reserve_g["will"]: "whole complex, this year",
+        increase_col: "levy + CSOS + reserve" + (" + fixed charges" if extra_blocks else "") + ", the change only",
+    }
+    for block in extra_blocks:
+        captions[block["pay"]] = "what they pay now"
+        captions[block["chg"]] = "this year − what they pay now"
+        captions[block["will"]] = "whole complex, this year"
+    for it in invoice:
+        if it["split"] == "equal":
+            captions[it["col"]] = "equal / unit"
+        elif it["split"] == "csos":
+            captions[it["col"]] = "2% of (levy − R500), max R40"
+        else:
+            captions[it["col"]] = "× PQ"
+    for col, text in captions.items():
+        pq.cell(5, col, text)
+        pq.cell(5, col).font = Font(italic=True, size=8, color="666666")
+        pq.cell(5, col).alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
+    pq.row_dimensions[5].height = 32
+
+    def _group_title(c1, c2, title):
+        pq.merge_cells(start_row=6, start_column=c1, end_row=6, end_column=c2)
+        cell = pq.cell(6, c1, title)
+        cell.font = Font(bold=True, size=11, color=NAVY)
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    _group_title(ordinary["pay"], ordinary["will"], "Ordinary Levy")
+    _group_title(reserve_g["pay"], reserve_g["will"], "Reserve Fund")
+    for block in extra_blocks:
+        _group_title(block["pay"], block["will"], block["name"])
+    headers = {
+        1: "#", 2: "Unit", 3: "PQ",
+        ordinary["pay"]: "Pay now", ordinary["chg"]: "Levy change", ordinary["will"]: "Will pay this year",
+        reserve_g["pay"]: "Pay now", reserve_g["chg"]: "Reserve change", reserve_g["will"]: "Will pay this year",
+        total_col: "Total", increase_col: "Total increase",
+    }
+    for block in extra_blocks:
+        headers[block["pay"]] = "Pay now"
+        headers[block["chg"]] = "Change"
+        headers[block["will"]] = "Will pay this year"
+    for it in invoice:
+        headers[it["col"]] = it["name"]
+        cell = pq.cell(3, it["col"], it["name"])
+        fill(cell, NAVY)
+        cell.font = Font(bold=True, color="FFFFFF", size=10)
+        cell.alignment = Alignment(horizontal="center", wrap_text=True, vertical="center")
+    for col, label in headers.items():
+        cell = pq.cell(7, col, label)
+        fill(cell, NAVY)
+        cell.font = Font(bold=True, color="FFFFFF", size=10)
+        cell.alignment = Alignment(horizontal="center", wrap_text=True, vertical="center")
+    pq.row_dimensions[7].height = 30
+    levy_letter = get_column_letter(levy_inv["col"]) if levy_inv else "G"
+    csos_col = by_inv["CSOS"]["col"] if "CSOS" in by_inv else None
     for i, u in enumerate(units):
-        rr = 7 + i
+        rr = first_data + i
         pq.cell(rr, 1, i + 1)
         pq.cell(rr, 2, str(u.get("Unit", "")))
         pq.cell(rr, 3, float(u.get("PQ") or 0)).number_format = "0.000000"
-        fml(pq.cell(rr, 4), f"$C{rr}*D$4")
-        if inside:
-            fml(pq.cell(rr, ordinary_col), f"$C{rr}*{get_column_letter(ordinary_col)}$4")
-            fml(pq.cell(rr, reserve_split_col), f"$C{rr}*{get_column_letter(reserve_split_col)}$4")
-            fml(pq.cell(rr, will_col), f"{get_column_letter(ordinary_col)}{rr}+{get_column_letter(reserve_split_col)}{rr}")
-        else:
-            fml(pq.cell(rr, will_col), f"{levy_letter}{rr}")
-        if inside:
-            fml(pq.cell(rr, levy_change_col), f"{get_column_letter(ordinary_col)}{rr}-D{rr}")
-        else:
-            fml(pq.cell(rr, levy_change_col), f"{will_letter}{rr}-D{rr}")
-        fml(pq.cell(rr, reserve_change_col), f"$C{rr}*{get_column_letter(reserve_change_col)}$4")
-        fml(pq.cell(rr, total_change_col), f"{get_column_letter(levy_change_col)}{rr}+{get_column_letter(reserve_change_col)}{rr}")
-        for name, _y, _s in count_bills:
-            col = count_col[name]
-            cell = pq.cell(rr, col, facility_qty(state, facility_kind(name) or "", u.get("Unit")))
-            cell.number_format = "0"
-            cell.font = Font(name="Calibri", size=10, color=BLUE)
-            fill(cell, YELLOW)
-            cell.border = THIN
-            cell.protection = Protection(locked=False)
-        for j, (name, _y, split) in enumerate(bills):
-            col = bill_start + j
-            letter = get_column_letter(col)
-            if split == "equal":
-                pq.cell(rr, col, f"={letter}$4/{n_units}").number_format = MONEY
-            elif split == "count":
-                cl = get_column_letter(count_col[name])
-                pq.cell(rr, col, f"=IF(SUM({cl}$7:{cl}${last_u})=0,0,{cl}{rr}/SUM({cl}$7:{cl}${last_u})*{letter}$4)").number_format = MONEY
-            elif split == "csos":
-                pq.cell(rr, col, f"=MIN(40,MAX(0,({will_letter}{rr}-500)*0.02))").number_format = MONEY
+        _link(pq.cell(rr, ordinary["pay"]), f"$C{rr}*{get_column_letter(ordinary['pay'])}$4")
+        _link(pq.cell(rr, ordinary["will"]), f"$C{rr}*{get_column_letter(ordinary['will'])}$4")
+        _link(pq.cell(rr, ordinary["chg"]), f"{get_column_letter(ordinary['will'])}{rr}-{get_column_letter(ordinary['pay'])}{rr}")
+        _link(pq.cell(rr, reserve_g["pay"]), f"$C{rr}*{get_column_letter(reserve_g['pay'])}$4")
+        _link(pq.cell(rr, reserve_g["will"]), f"$C{rr}*{get_column_letter(reserve_g['will'])}$4")
+        _link(pq.cell(rr, reserve_g["chg"]), f"{get_column_letter(reserve_g['will'])}{rr}-{get_column_letter(reserve_g['pay'])}{rr}")
+        for block in extra_blocks:
+            if block["split"] == "equal":
+                _link(pq.cell(rr, block["pay"]), f"{get_column_letter(block['pay'])}$4/{n_units}")
+                _link(pq.cell(rr, block["will"]), f"{get_column_letter(block['will'])}$4/{n_units}")
             else:
-                pq.cell(rr, col, f"=$C{rr}*{letter}$4").number_format = MONEY
-        if bills:
-            pq.cell(rr, last_amt + 1, f"=SUM({get_column_letter(first_amt)}{rr}:{get_column_letter(last_amt)}{rr})").number_format = MONEY
-    if state.get("auto_csos", True) and levy_rows.get("csos"):
-        csos_j = next((j for j, (_n, _y, split) in enumerate(bills) if split == "csos"), None)
-        if csos_j is not None:
-            letter = get_column_letter(bill_start + csos_j)
+                _link(pq.cell(rr, block["pay"]), f"$C{rr}*{get_column_letter(block['pay'])}$4")
+                _link(pq.cell(rr, block["will"]), f"$C{rr}*{get_column_letter(block['will'])}$4")
+            _link(pq.cell(rr, block["chg"]), f"{get_column_letter(block['will'])}{rr}-{get_column_letter(block['pay'])}{rr}")
+        for it in invoice:
+            letter = get_column_letter(it["col"])
+            if it["split"] == "equal":
+                _link(pq.cell(rr, it["col"]), f"{letter}$4/{n_units}")
+            elif it["split"] == "csos":
+                _link(pq.cell(rr, it["col"]), f"MIN(40,MAX(0,({levy_letter}{rr}-500)*0.02))")
+            else:
+                _link(pq.cell(rr, it["col"]), f"$C{rr}*{letter}$4")
+        if invoice:
+            _link(pq.cell(rr, total_col), f"SUM({get_column_letter(invoice[0]['col'])}{rr}:{get_column_letter(invoice[-1]['col'])}{rr})")
+        parts = [
+            f"{get_column_letter(ordinary['chg'])}{rr}",
+            f"{get_column_letter(reserve_g['chg'])}{rr}",
+        ]
+        if csos_col:
+            parts.append(
+                f"({get_column_letter(csos_col)}{rr}-MIN(40,MAX(0,({get_column_letter(ordinary['pay'])}{rr}-500)*0.02)))"
+            )
+        for block in extra_blocks:
+            parts.append(f"{get_column_letter(block['chg'])}{rr}")
+        _link(pq.cell(rr, increase_col), "+".join(parts))
+    if csos_col:
+        letter = get_column_letter(csos_col)
+        _link(pq.cell(4, csos_col), f"SUM({letter}{first_data}:{letter}{last_u})")
+        if state.get("auto_csos", True) and levy_rows.get("csos"):
             row = levy_rows["csos"]
-            fml(ws.cell(row, 6), f"SUM(PQ!{letter}7:{letter}{last_u})*12")
+            fml(ws.cell(row, 6), f"SUM(PQ!{letter}{first_data}:{letter}{last_u})*12")
             fml(ws.cell(row, 7), f"F{row}/12")
-    tot_row = last_u + 1
-    pq.cell(tot_row, 2, "TOTAL")
-    pq.cell(tot_row, 3, f"=SUM(C7:C{last_u})")
+    pq.cell(tot_row, 2, "TOTAL").font = Font(bold=True)
+    pq.cell(tot_row, 3, f"=SUM(C{first_data}:C{last_u})")
     pq.cell(tot_row, 3).number_format = "0.000000"
-    for col in range(4, total_change_col + 1):
+    pq.cell(tot_row, 3).font = Font(bold=True)
+    sum_cols = [
+        ordinary["pay"], ordinary["chg"], ordinary["will"],
+        reserve_g["pay"], reserve_g["chg"], reserve_g["will"],
+        total_col, increase_col,
+    ]
+    for block in extra_blocks:
+        sum_cols += [block["pay"], block["chg"], block["will"]]
+    for it in invoice:
+        sum_cols.append(it["col"])
+    for col in sum_cols:
         letter = get_column_letter(col)
-        pq.cell(tot_row, col, f"=SUM({letter}7:{letter}{last_u})").number_format = MONEY
-    for name, _y, _s in count_bills:
-        col = count_col[name]
-        letter = get_column_letter(col)
-        pq.cell(tot_row, col, f"=SUM({letter}7:{letter}{last_u})")
-        pq.cell(tot_row, col).number_format = "0"
-    if bills:
-        for col in range(first_amt, last_amt + 2):
-            letter = get_column_letter(col)
-            pq.cell(tot_row, col, f"=SUM({letter}7:{letter}{last_u})").number_format = MONEY
+        cell = pq.cell(tot_row, col, f"=SUM({letter}{first_data}:{letter}{last_u})")
+        cell.number_format = MONEY
+        cell.font = Font(bold=True)
+        fill(cell, TOTAL)
+
+    def _box(r1, r2, c1, c2):
+        med = Side(style="medium", color="000000")
+        thin = Side(style="thin", color="B0B0B0")
+        for rr_ in range(r1, r2 + 1):
+            for cc in range(c1, c2 + 1):
+                pq.cell(rr_, cc).border = Border(
+                    left=med if cc == c1 else thin,
+                    right=med if cc == c2 else thin,
+                    top=med if rr_ == r1 else thin,
+                    bottom=med if rr_ == r2 else thin,
+                )
+
+    _box(7, tot_row, 1, 3)
+    _box(7, tot_row, ordinary["pay"], ordinary["will"])
+    _box(7, tot_row, reserve_g["pay"], reserve_g["will"])
+    for block in extra_blocks:
+        _box(7, tot_row, block["pay"], block["will"])
+    if invoice:
+        _box(7, tot_row, invoice[0]["col"], total_col)
+    _box(7, tot_row, increase_col, increase_col)
+    for col in headers:
+        cell = pq.cell(7, col)
+        fill(cell, NAVY)
+        cell.font = Font(bold=True, color="FFFFFF", size=10)
     note_row = tot_row + 2
-    pq.merge_cells(start_row=note_row, start_column=2, end_row=note_row, end_column=max(6, last_amt + 1))
-    pq.cell(note_row, 2, "Colours. Yellow with blue numbers: type here. White: locked formula, do not type. Dark blue with white words: a heading.")
+    pq.merge_cells(start_row=note_row, start_column=2, end_row=note_row, end_column=max(6, increase_col))
+    pq.cell(note_row, 2, "White cells are formulas. Do not type on them. Total increase is the change only. It is not part of the Total.")
     pq.cell(note_row, 2).font = Font(italic=True, size=9, color="666666")
     pq.column_dimensions["A"].width = 6
     pq.column_dimensions["B"].width = 22
     pq.column_dimensions["C"].width = 14
-    pq.column_dimensions["D"].width = 18
-    pq.column_dimensions["E"].width = 20
-    pq.column_dimensions["F"].width = 18
-    pq.column_dimensions["G"].width = 20
-    pq.column_dimensions["H"].width = 16
-    for col in (levy_change_col, reserve_change_col, total_change_col):
-        pq.column_dimensions[get_column_letter(col)].width = 18
+    for gap in (4, 8, 12):
+        pq.column_dimensions[get_column_letter(gap)].width = 1.4
+    for block in extra_blocks:
+        pq.column_dimensions[get_column_letter(block["pay"] - 1)].width = 1.4
+    pq.column_dimensions[get_column_letter(increase_col - 1)].width = 1.4
+    for col in headers:
+        if col <= 3:
+            continue
+        pq.column_dimensions[get_column_letter(col)].width = 14
+    pq.column_dimensions["B"].width = 22
     pq.row_dimensions[1].height = 64
     brand(pq)
 
@@ -7758,7 +7849,7 @@ It goes in the same order as the workbook. The sheet itself is on the slides, so
 1. **BUDGET sheet.** Start at the top. Yellow is the only place the meeting types. **Required Annual Levy** is the bills added up. **Agreed increase** is the rand they accept. Type **0** if the levy must stay what owners pay now. The PQ then stays the same. The pink row is the gap. **Above zero means costs remain higher.** It is not added again. Then go down the sheet, one block at a time: levy income, other income, recoveries, the city bill, expenditure, repairs, personnel, tax, then special projects. Say what the line is, what it was, and what it will be. A line that says it is not in the levy is not added again.
 2. **Special projects** are on that same Budget sheet, after tax. These jobs cannot wait. They are inside the ordinary levy. They are not the reserve and not the 10-year plan. A blank line is there so the meeting can add a job. The yellow name and the yellow rand are where they type. Zero does not change the levy.
 3. **RESERVE sheet.** This is separate from the normal budget. The yellow **Agreed reserve** is at the top of this sheet. Under that, the actual year shows what was budgeted and what was spent. The budget year is underneath, not beside it, so the sheet prints. Those amounts are yellow. The meeting can change them. The closing balance subtracts **what was spent**, not what was only budgeted. Bank charges stay on Expenditure.
-4. **PQ sheet.** Go across one unit, then the next. **Pay now** is what they pay today. **Will pay this year** is the new ordinary levy. **Levy change** is the difference, ordinary levy only. **Reserve change** is this year’s reserve minus last year’s, for that unit. **Total change** adds those two. It tells the meeting how much more, or less, that owner pays for the levy and the reserve together. Do not add those three into the invoice Total. The Total on the right is the bill: levy, reserve, CSOS and any fixed charge. CSOS is 2% of (that unit’s levy minus R500), never more than R40. If the reserve is inside the levy, the sheet shows **Ordinary levy** and **Reserve fund** apart, and **Will pay this year** is those two added.
+4. **PQ sheet.** Go across one unit, then the next. **Ordinary Levy** is on the left: **Pay now**, **Levy change**, and **Will pay this year**. **Reserve Fund** is the next block, the same three columns. A fixed charge such as insurance or electricity gets the same three columns. **Total increase** is only the change: levy, CSOS, reserve, and those fixed charges. It is not added again into the **Total**. The **Total** on the right is the bill: levy, reserve, CSOS and any fixed charge. CSOS is 2% of (that unit’s levy minus R500), never more than R40. If the reserve is inside the levy, **Will pay this year** under Ordinary Levy is the running-cost part, and the levy column on the right is the one amount owners pay.
 
 Yellow is the only place they type. White cells follow. A pink cell is a result to check. It is not a second charge. Typing a lower rand does not make a bill smaller. Download the presentation, open it in the browser, and press F for full screen. The Excel sheet is where the yellow amount is changed.
             """
@@ -8532,16 +8623,16 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 if col in ("Unit", "PQ"):
                     col = f"{name} levy"
                 monthly = float(yearly or 0) / 12
-                if split == "equal":
+                if name == "CSOS":
+                    levy_base = approved_ordinary(st.session_state) / 12.0
+                    prev[col] = (prev["PQ"].astype(float) * levy_base).map(csos_monthly_for_levy)
+                elif split == "equal":
                     prev[col] = monthly / n_units
                 elif split == "count":
                     kind = facility_kind(name) or ""
                     slots = facility_slots(st.session_state, kind)
                     qty = prev["Unit"].map(lambda u, k=kind: facility_qty(st.session_state, k, u))
                     prev[col] = 0.0 if slots < 1 else qty.astype(float) / slots * monthly
-                elif split == "csos":
-                    levy_m = prev["PQ"].astype(float) * (approved_ordinary(st.session_state) / 12.0)
-                    prev[col] = levy_m.map(csos_monthly_for_levy)
                 else:
                     prev[col] = prev["PQ"].astype(float) * monthly
                 extra_cols.append(col)
@@ -8570,11 +8661,28 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 prev["Will pay this year"] = prev["PQ"].astype(float) * new_ordinary_m
                 prev["Levy change"] = prev["Will pay this year"] - prev["Pay now"]
             prev["Reserve change"] = prev["PQ"].astype(float) * (reserve_new_m - reserve_old_m)
-            prev["Total change"] = prev["Levy change"] + prev["Reserve change"]
+            csos_change = 0.0
+            if "CSOS" in prev.columns:
+                csos_change = prev["CSOS"] - prev["Pay now"].map(csos_monthly_for_levy)
+            extra_change = 0.0
+            for name, yearly, split in bills:
+                if name in ("Levies", "Reserve Fund", "CSOS") or name not in prev.columns:
+                    continue
+                actual_m = 0.0
+                for key in ("levy", "fixed", "hoa_income"):
+                    for rr in st.session_state["sections"].get(key) or []:
+                        desc = rr.get("desc") or ""
+                        if desc == name or (name == "Insurance" and "insur" in desc.lower() and "claim" not in desc.lower()):
+                            actual_m = float(rr.get("actual") or 0) / 12.0
+                if split == "equal":
+                    extra_change = extra_change + (prev[name] - actual_m / n_units)
+                else:
+                    extra_change = extra_change + (prev[name] - prev["PQ"].astype(float) * actual_m)
+            prev["Total increase"] = prev["Levy change"] + prev["Reserve change"] + csos_change + extra_change
             if inside:
-                ordered = ["Unit", "PQ", "Pay now", "Ordinary levy", "Reserve fund", "Will pay this year", "Levy change", "Reserve change", "Total change"] + extra_cols
+                ordered = ["Unit", "PQ", "Pay now", "Ordinary levy", "Reserve fund", "Will pay this year", "Levy change", "Reserve change", "Total increase"] + extra_cols
             else:
-                ordered = ["Unit", "PQ", "Pay now", "Will pay this year", "Levy change", "Reserve change", "Total change"] + extra_cols
+                ordered = ["Unit", "PQ", "Pay now", "Will pay this year", "Levy change", "Reserve change", "Total increase"] + extra_cols
             if extra_cols or inside:
                 parts = (["Will pay this year"] if inside else []) + extra_cols
                 prev["Total monthly"] = prev[parts].sum(axis=1) if parts else 0.0
@@ -8585,7 +8693,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 show.columns = _dedupe_headers([str(c) for c in show.columns])
             if "PQ" in show.columns:
                 show["PQ"] = show["PQ"].astype(float).round(6)
-            money_cols = ["Pay now", "Will pay this year", "Levy change", "Reserve change", "Total change"] + extra_cols
+            money_cols = ["Pay now", "Will pay this year", "Levy change", "Reserve change", "Total increase"] + extra_cols
             if inside:
                 money_cols += ["Ordinary levy", "Reserve fund", "Total monthly"]
             elif extra_cols:
