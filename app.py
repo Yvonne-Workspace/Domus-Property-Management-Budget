@@ -4028,7 +4028,7 @@ def generate_excel(state: dict) -> BytesIO:
         ws.column_dimensions["AA"].hidden = True
         if state.get("show_levy_pct"):
             ws.merge_cells("B5:D5")
-            ws["B5"] = "Levy increase"
+            ws["B5"] = "Ordinary levy increase"
             ws["B5"].font = Font(name="Calibri", bold=True, size=14, color=NAVY)
             ws["B5"].alignment = Alignment(horizontal="center", vertical="center")
             pct = ws["F5"]
@@ -4038,7 +4038,7 @@ def generate_excel(state: dict) -> BytesIO:
             pct.border = THIN
             pct.alignment = Alignment(horizontal="center", vertical="center")
             ws.merge_cells("G5:H5")
-            ws["G5"] = "Worked out from the rand. It does not change the levy."
+            ws["G5"] = "Ordinary levy only. Not the reserve. The reserve % is on the Reserve sheet. The two are not added together. The % follows the rand. It does not change the levy."
             ws["G5"].font = Font(name="Calibri", italic=True, size=9, color=NAVY)
             ws["G5"].alignment = Alignment(vertical="center", wrap_text=True)
             ws.row_dimensions[5].height = 24
@@ -4063,16 +4063,6 @@ def generate_excel(state: dict) -> BytesIO:
     pq = wb.create_sheet("PQ")
     pq["A2"] = "PQ / LEVY SCHEDULE" + (("  ·  " + (state.get("complex_name") or "")) if state.get("complex_name") else "")
     pq["A2"].font = Font(bold=True, size=14, color=NAVY)
-    if state.get("show_levy_pct"):
-        pq["E1"] = "Levy increase"
-        pq["E1"].font = Font(name="Calibri", bold=True, size=14, color=NAVY)
-        pq["E1"].alignment = Alignment(horizontal="right", vertical="center")
-        pq_pct = pq["F1"]
-        pq_pct.value = "=BUDGET!F5"
-        pq_pct.number_format = "0.0%"
-        pq_pct.font = Font(name="Calibri", bold=True, size=18, color=NAVY)
-        pq_pct.border = THIN
-        pq_pct.alignment = Alignment(horizontal="center")
     bills = pq_bill_lines(state)
     inside = reserve_inside_levy(state) and reserve_contribution(state) > 0.5
     pq["B3"] = "Monthly"
@@ -4180,7 +4170,7 @@ def generate_excel(state: dict) -> BytesIO:
         reserve_g["pay"]: "reserve, last year",
         reserve_g["chg"]: "reserve, this year − last year",
         reserve_g["will"]: "whole complex, this year",
-        increase_col: "levy + CSOS + reserve" + (" + fixed charges" if extra_blocks else "") + ", the change only",
+        increase_col: "extra rands only. Not a %. The levy % and the reserve % are not on this sheet.",
     }
     for block in extra_blocks:
         captions[block["pay"]] = "what they pay now"
@@ -4565,7 +4555,15 @@ def generate_excel(state: dict) -> BytesIO:
         if not reserve_inside_levy(state) else
         "The only yellow cell in this block. Type the reserve for the year, in rands. Not a %. This rand is inside the one levy. The PQ still shows the two parts."
     )
-    for note_row in (6, 7):
+    res["B8"] = "Reserve increase"
+    res["B8"].font = Font(name="Calibri", bold=True, size=12, color=NAVY)
+    res_pct = res["C8"]
+    res_pct.value = '=IF(C6=0,"",(C7-C6)/C6)'
+    res_pct.number_format = "0.0%"
+    res_pct.font = Font(name="Calibri", bold=True, size=16, color=NAVY)
+    res_pct.alignment = Alignment(horizontal="center", vertical="center")
+    res["E8"] = "The reserve on its own. Not added to the ordinary levy %. The % follows the rand. Typing here does not change the rand."
+    for note_row in (6, 7, 8):
         res.cell(note_row, 5).font = Font(italic=True, size=9, color="1F4E79")
         res.cell(note_row, 5).alignment = Alignment(wrap_text=True, vertical="center")
         res.row_dimensions[note_row].height = 30
@@ -4655,7 +4653,7 @@ def generate_excel(state: dict) -> BytesIO:
             res.cell(row, 5).alignment = Alignment(vertical="center", wrap_text=True)
         res.row_dimensions[row].height = 22
 
-    res_frame(5, 7, 2, 5)
+    res_frame(5, 8, 2, 5)
     res_frame(9, over_row, 2, 5)
 
     plan_title = over_row + 2
@@ -5239,7 +5237,7 @@ def _read_meeting_from_sheet(wb, data: dict) -> None:
                 data["levy_approve_mode"] = "amount"
                 data["levy_approved_amount"] = actual + float(year_v) if actual > 0.5 else float(year_v)
             continue
-        if label.strip().lower() == "levy increase":
+        if label.strip().lower() in ("levy increase", "ordinary levy increase"):
             data["show_levy_pct"] = True
             continue
         if label.startswith("Agreed reserve"):
@@ -6823,7 +6821,7 @@ def pr_slides(pack: dict) -> list:
                 {"where": "Required Increase in Levies", "do": "White. Leave it.", "why": "How many more rands the bills need than what owners pay now. It is not last year's cash in the bank."},
                 {"where": "Agreed increase — type the rand", "do": "Yellow. This is the one you change.", "why": "Leave it if owners must pay the full increase. Type 0 if the levy must stay exactly what they pay now. Type another rand only if the meeting agrees a different increase. It is rands, not a percentage."},
                 {"where": "Total Annual Levy for the Complex", "do": "White. It follows the yellow.", "why": "What they pay now, plus the yellow rand. If the yellow rand is 0, they pay the same and every unit on the PQ stays the same."},
-                {"where": "Levy increase", "do": "At the top, only if you can see it.", "why": "One percentage. It follows the yellow rand. Typing here does not change the rand. If it is missing, the increase was left off because it is high."},
+                {"where": "Ordinary levy increase", "do": "At the top, only if you can see it.", "why": "The ordinary levy only. It follows the yellow rand. It does not include the reserve. The reserve has its own % on the Reserve sheet. The two are not added together."},
                 {"where": "Above zero means costs remain higher", "do": "Pink. Read it. Do not add it.", "why": "Above zero means the bills are still higher than the levy. Below zero means the bills are lower and the levy was not cut."},
             ],
             "Say this. Typing a lower rand does not make a bill smaller. It only says what owners will pay. If it is short, the meeting still has to say which bill comes down, or that the reserve pays it.",
@@ -6836,6 +6834,7 @@ def pr_slides(pack: dict) -> list:
                 {"where": "Last year’s contribution", "do": "Locked. Do not type on it.", "why": "What owners paid into the reserve in the actual year. Change it on the Reserve fund tab."},
                 {"where": "Opening reserve balance", "do": "Locked. Do not type on it.", "why": "First day of the actual year. Change it on the Reserve fund tab."},
                 {"where": "Agreed reserve — type the rand", "do": "Yellow. The only number the meeting changes in this block.", "why": "The reserve for the whole year, in rands. Not a percentage. " + reserve_where},
+                {"where": "Reserve increase", "do": "White. Leave it.", "why": "This year’s reserve compared with last year’s contribution. The reserve on its own. Not added to the ordinary levy %."},
             ],
         ),
     ]
@@ -7355,10 +7354,21 @@ def main():
         )
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("What owners pay now (monthly)", money(shown_now))
-    m2.metric("What owners will pay (monthly)", money(new_m), delta=f"{levy_pct:+.1f}%")
+    m1.metric("Ordinary levy now (monthly)", money(shown_now))
+    m2.metric("Ordinary levy next year (monthly)", money(new_m), delta=f"{levy_pct:+.1f}%")
     m3.metric("Approved ordinary levy", money(approved))
-    m4.metric("Reserve for the year", money(reserve_contribution(st.session_state)))
+    _last_reserve = 0.0
+    for _rr in s.get("levy") or []:
+        if family(_rr.get("desc") or "") == "reserve":
+            _last_reserve = float(_rr.get("actual") or 0)
+    _reserve_now = reserve_contribution(st.session_state)
+    _reserve_pct = None if _last_reserve < 0.5 else (_reserve_now / _last_reserve) * 100 - 100
+    m4.metric(
+        "Reserve for the year",
+        money(_reserve_now),
+        delta=None if _reserve_pct is None else f"{_reserve_pct:+.1f}%",
+    )
+    st.caption("The ordinary levy % and the reserve % are separate. They are not added together. The PQ sheet does not show either %.")
     xanadu_left = 0.0
     for r in (s.get("expenditure") or []) + (s.get("hoa_expense") or []):
         d = (r.get("desc") or "").lower()
@@ -7598,7 +7608,7 @@ On each cost tab you have Actual, % Increase, Budgeted yearly, Monthly, and Note
 - The Excel sheet shows rands. Yellow cells are Budgeted yearly.
 - Some complexes also want the %. On **Download**, tick **Include the % column**, then click **Build Excel file**. The % is worked out from Actual and Budgeted yearly. Change the yellow rand and the % changes. Do not type on the %. Typing 10% on the sheet does not change the rand, so the meeting cannot underbudget.
 - Leave the tick off when the complex only wants rands.
-- On **Download**, **Show the levy increase % at the top** puts one % above the meeting block, and the same % on the PQ sheet. Tick it when the increase is small. Leave it off when the increase is high. The % follows the agreed rand. It does not change the rand.
+- On **Download**, **Show the ordinary levy increase %** puts that % above the meeting block on the **Budget** sheet only. It is not on the PQ sheet. The reserve % is on the **Reserve** sheet. The two are not added together. Tick it when the increase is small. Leave it off when the increase is high. The % follows the agreed rand. It does not change the rand.
 - If Actual is 0, type the Budgeted yearly. A % cannot make a rand from nothing.
 - **Monthly** is yearly ÷ 12. You cannot type it.
 - **Notes** go to the Comments column on the Excel sheet.
@@ -7820,7 +7830,7 @@ The names do not have to be identical. Sand beds, tree felling, windows, stairca
 ### 19. The meeting
 You prepare the budget. The trustees decide in the meeting.
 
-**Download Excel** on the Download tab. Tick **Include the % column** only when this complex wants a % on each line. Tick **Show the levy increase % at the top** only when the increase is small enough to show the PRs. Leave it off when the increase is high. That % is on the Budget sheet and the PQ sheet. It follows the rand. It does not change the rand. Tick **Actuals are estimates** when the Actual column is not a full 12 months. The notice sits in a large box to the right of the logo. Then click **Build Excel file**. **BUDGET** is the levy. **RESERVE** is the reserve fund. **PQ** is the invoice. **EACH UNIT** is what each owner pays. **10 YMP** is the plan.
+**Download Excel** on the Download tab. Tick **Include the % column** only when this complex wants a % on each line. Tick **Show the ordinary levy increase %** only when the increase is small enough to show the PRs. Leave it off when the increase is high. That % is on the Budget sheet only. It is not on the PQ sheet. The reserve % is on the Reserve sheet. They are not added together. Tick **Actuals are estimates** when the Actual column is not a full 12 months. The notice sits in a large box to the right of the logo. Then click **Build Excel file**. **BUDGET** is the levy. **RESERVE** is the reserve fund. **PQ** is the invoice. **EACH UNIT** is what each owner pays. **10 YMP** is the plan.
 
 The % on the sheet follows the yellow rand. It does not drive the rand. The meeting still agrees a rand on **Agreed increase**, not a %.
 
@@ -8844,9 +8854,9 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             help="Shows the % next to each line. It is worked out from Actual and Budgeted yearly. Changing the yellow rand changes the %. Typing a % does not change the rand.",
         )
         st.checkbox(
-            "Show the levy increase % at the top",
+            "Show the ordinary levy increase %",
             key="show_levy_pct",
-            help="Puts one % at the top of the Budget sheet and the PQ sheet. It follows the agreed rand. It does not change any amount. Leave it off when the increase is high.",
+            help="Puts the ordinary levy % at the top of the Budget sheet only. It is not on the PQ sheet. The reserve % is on the Reserve sheet. The two are not added together. It follows the agreed rand. It does not change any amount.",
         )
         st.checkbox(
             "Actuals are estimates — show the notice next to the logo",
