@@ -3970,7 +3970,7 @@ def generate_excel(state: dict) -> BytesIO:
     if reserve_mark_rows:
         bits += f"-({yes_sum(reserve_mark_rows)})"
     if reserve_inside_levy(state):
-        bits += "+RESERVE!C7"
+        bits += "+RESERVE!C8"
     bar("ORDINARY LEVY (what we charge)")
     levy_words = "Ordinary levies = net municipal + expenditure + repairs + personnel + tax + special projects, minus income marked Yes, minus the rand funded by the reserve, minus fixed monthly charges the owners pay on the invoice. Special projects are work that must be done now. They are in the levy. They are not the reserve and not the 10-year plan. A special levy set to Municipal is already taken off the city bill."
     if reserve_inside_levy(state):
@@ -4033,23 +4033,18 @@ def generate_excel(state: dict) -> BytesIO:
             ws["B5"].alignment = Alignment(horizontal="center", vertical="center")
             pct = ws["F5"]
             if reserve_inside_levy(state):
-                pct.value = '=IF(PayNow=0,IF(OrdinaryActual=0,"",(F11-MIN(RESERVE!C7,MAX(0,F11-(F8-RESERVE!C7)))-OrdinaryActual)/OrdinaryActual),(F11-MIN(RESERVE!C7,MAX(0,F11-(F8-RESERVE!C7)))-PayNow)/PayNow)'
+                pct.value = '=IF(PayNow=0,IF(OrdinaryActual=0,"",(F11-MIN(RESERVE!C8,MAX(0,F11-(F8-RESERVE!C8)))-OrdinaryActual)/OrdinaryActual),(F11-MIN(RESERVE!C8,MAX(0,F11-(F8-RESERVE!C8)))-PayNow)/PayNow)'
             else:
                 pct.value = '=IF(PayNow=0,IF(OrdinaryActual=0,"",(F11-OrdinaryActual)/OrdinaryActual),(F11-PayNow)/PayNow)'
             pct.number_format = "0.0%"
             pct.font = Font(name="Calibri", bold=True, size=18, color=NAVY)
             pct.border = THIN
             pct.alignment = Alignment(horizontal="center", vertical="center")
-            ws["G5"] = "Reserve increase"
-            ws["G5"].font = Font(name="Calibri", bold=True, size=12, color=NAVY)
-            ws["G5"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
-            res_pct_cell = ws["H5"]
-            res_pct_cell.value = '=IF(RESERVE!C6=0,"",(RESERVE!C7-RESERVE!C6)/RESERVE!C6)'
-            res_pct_cell.number_format = "0.0%"
-            res_pct_cell.font = Font(name="Calibri", bold=True, size=18, color=NAVY)
-            res_pct_cell.border = THIN
-            res_pct_cell.alignment = Alignment(horizontal="center", vertical="center")
-            ws.row_dimensions[5].height = 32
+            ws.merge_cells("G5:H5")
+            ws["G5"] = "Ordinary levy only. The % follows the rand. It does not change the levy."
+            ws["G5"].font = Font(name="Calibri", italic=True, size=9, color=NAVY)
+            ws["G5"].alignment = Alignment(vertical="center", wrap_text=True)
+            ws.row_dimensions[5].height = 24
             outline(5, 5)
         outline(7, 12)
         for rr in (8, 9, 11, 12):
@@ -4057,7 +4052,7 @@ def generate_excel(state: dict) -> BytesIO:
                 ws.cell(rr, cc).alignment = Alignment(horizontal="center", vertical="center")
     else:
         outline(7, 12)
-    wb.defined_names.add(DefinedName(name="ReserveActual", attr_text="RESERVE!$C$6"))
+    wb.defined_names.add(DefinedName(name="ReserveActual", attr_text="RESERVE!$C$7"))
     for fam in ("boathouse", "boatport"):
         row = levy_rows.get(fam)
         if not row:
@@ -4078,7 +4073,7 @@ def generate_excel(state: dict) -> BytesIO:
     name_to_budget = {
         "Levies": f"BUDGET!G{approved_row}" if approved_row else (f"BUDGET!G{levy_rows['ordinary']}" if levy_rows.get("ordinary") else None),
         "CSOS": f"BUDGET!G{levy_rows['csos']}" if levy_rows.get("csos") else None,
-        "Reserve Fund": "RESERVE!D7",
+        "Reserve Fund": "RESERVE!D8",
         "Insurance": f"BUDGET!G{levy_rows['insurance']}" if levy_rows.get("insurance") else None,
     }
     for it in (s.get("hoa_income") or []) + (s.get("fixed") or []):
@@ -4094,8 +4089,8 @@ def generate_excel(state: dict) -> BytesIO:
             return None, None
         if ref.startswith("BUDGET!G"):
             return ref, "BUDGET!D" + ref[len("BUDGET!G"):] + "/12"
-        if ref == "RESERVE!D7":
-            return ref, "RESERVE!C6/12"
+        if ref == "RESERVE!D8":
+            return ref, "RESERVE!C7/12"
         return ref, None
 
     def _link(cell, formula):
@@ -4145,18 +4140,18 @@ def generate_excel(state: dict) -> BytesIO:
         else:
             _link(pq.cell(4, levy_inv["col"]), str(float(levy_inv["yearly"] or 0) / 12.0))
         if inside:
-            _link(pq.cell(4, ordinary["will"]), f"{get_column_letter(levy_inv['col'])}4-RESERVE!D7")
+            _link(pq.cell(4, ordinary["will"]), f"{get_column_letter(levy_inv['col'])}4-RESERVE!D8")
         else:
             _link(pq.cell(4, ordinary["will"]), f"{get_column_letter(levy_inv['col'])}4")
     else:
         _link(pq.cell(4, ordinary["will"]), "0")
     _link(pq.cell(4, ordinary["pay"]), "IF(PayNow=0,IF(OrdinaryActual=0,0,OrdinaryActual/12),PayNow/12)")
     _link(pq.cell(4, ordinary["chg"]), f"{get_column_letter(ordinary['will'])}4-{get_column_letter(ordinary['pay'])}4")
-    _link(pq.cell(4, reserve_g["pay"]), "RESERVE!C6/12")
-    _link(pq.cell(4, reserve_g["will"]), "RESERVE!D7")
+    _link(pq.cell(4, reserve_g["pay"]), "RESERVE!C7/12")
+    _link(pq.cell(4, reserve_g["will"]), "RESERVE!D8")
     _link(pq.cell(4, reserve_g["chg"]), f"{get_column_letter(reserve_g['will'])}4-{get_column_letter(reserve_g['pay'])}4")
     if "Reserve Fund" in by_inv:
-        _link(pq.cell(4, by_inv["Reserve Fund"]["col"]), "RESERVE!D7")
+        _link(pq.cell(4, by_inv["Reserve Fund"]["col"]), "RESERVE!D8")
     for block in extra_blocks:
         will_ref, pay_ref = _sheet_monthly(name_to_budget.get(block["name"]))
         if will_ref:
@@ -4538,40 +4533,45 @@ def generate_excel(state: dict) -> BytesIO:
     for it in (s.get("levy") or []):
         if family(it.get("desc") or "") == "reserve":
             last_reserve = abs(float(it.get("actual") or 0))
-    res["B5"] = "MEETING DECISION — Reserve fund"
-    res["C5"] = "Yearly"
-    res["D5"] = "Monthly"
+    res["B5"] = "Reserve increase"
+    res["B5"].font = Font(name="Calibri", bold=True, size=14, color=NAVY)
+    res["B5"].alignment = Alignment(horizontal="left", vertical="center")
+    res_pct = res["C5"]
+    res_pct.value = '=IF(C7=0,"",(C8-C7)/C7)'
+    res_pct.number_format = "0.0%"
+    res_pct.font = Font(name="Calibri", bold=True, size=18, color=NAVY)
+    res_pct.alignment = Alignment(horizontal="center", vertical="center")
+    res_pct.border = THIN
+    res["E5"] = "The reserve on its own. The % follows the rand. Typing here does not change the rand."
+    res["E5"].font = Font(name="Calibri", italic=True, size=9, color=NAVY)
+    res["E5"].alignment = Alignment(wrap_text=True, vertical="center")
+    res.row_dimensions[5].height = 32
+    res["B6"] = "MEETING DECISION — Reserve fund"
+    res["C6"] = "Yearly"
+    res["D6"] = "Monthly"
     for col in range(2, 6):
-        cell = res.cell(5, col)
+        cell = res.cell(6, col)
         fill(cell, NAVY)
         cell.font = Font(bold=True, color="FFFFFF", size=11)
         cell.alignment = Alignment(horizontal="center" if col > 2 else "left", vertical="center")
-    res.row_dimensions[5].height = 22
-    res["B6"] = "Last year’s contribution"
-    res["C6"] = last_reserve
-    res["C6"].number_format = MONEY
-    res["C6"].font = Font(name="Calibri", size=10)
-    res["C6"].border = THIN
-    res["C6"].alignment = Alignment(horizontal="right")
-    fml(res["D6"], "C6/12")
-    res["E6"] = "What owners paid into the reserve in the actual year. Locked. Change it on the Reserve fund tab."
-    res["B7"] = "Agreed reserve — type the rand"
-    inp(res["C7"], float(reserve_contribution(state) or 0), MONEY)
-    fml(res["D7"], "C7/12", "C6EFCE")
-    res["E7"] = (
+    res.row_dimensions[6].height = 22
+    res["B7"] = "Last year’s contribution"
+    res["C7"] = last_reserve
+    res["C7"].number_format = MONEY
+    res["C7"].font = Font(name="Calibri", size=10)
+    res["C7"].border = THIN
+    res["C7"].alignment = Alignment(horizontal="right")
+    fml(res["D7"], "C7/12")
+    res["E7"] = "What owners paid into the reserve in the actual year. Locked. Change it on the Reserve fund tab."
+    res["B8"] = "Agreed reserve — type the rand"
+    inp(res["C8"], float(reserve_contribution(state) or 0), MONEY)
+    fml(res["D8"], "C8/12", "C6EFCE")
+    res["E8"] = (
         "The only yellow cell in this block. Type the reserve for the year, in rands. Not a %. It does not change the ordinary levy. The PQ follows this cell."
         if not reserve_inside_levy(state) else
         "The only yellow cell in this block. Type the reserve for the year, in rands. Not a %. This rand is inside the one levy. The PQ still shows the two parts."
     )
-    res["B8"] = "Reserve increase"
-    res["B8"].font = Font(name="Calibri", bold=True, size=12, color=NAVY)
-    res_pct = res["C8"]
-    res_pct.value = '=IF(C6=0,"",(C7-C6)/C6)'
-    res_pct.number_format = "0.0%"
-    res_pct.font = Font(name="Calibri", bold=True, size=16, color=NAVY)
-    res_pct.alignment = Alignment(horizontal="center", vertical="center")
-    res["E8"] = "The reserve on its own. Not added to the ordinary levy %. The % follows the rand. Typing here does not change the rand."
-    for note_row in (6, 7, 8):
+    for note_row in (7, 8):
         res.cell(note_row, 5).font = Font(italic=True, size=9, color="1F4E79")
         res.cell(note_row, 5).alignment = Alignment(wrap_text=True, vertical="center")
         res.row_dimensions[note_row].height = 30
@@ -4589,8 +4589,8 @@ def generate_excel(state: dict) -> BytesIO:
     res["C10"].alignment = Alignment(horizontal="right")
     res["E10"] = "First day of the actual year. Locked. Not the year-end closing, and not today's balance. Change it on the Reserve fund tab."
     res["B11"] = "Reserve contributions"
-    fml(res["C11"], "C6")
-    fml(res["D11"], "C7")
+    fml(res["C11"], "C7")
+    fml(res["D11"], "C8")
     res["E11"] = "The actual year follows last year’s contribution above. The budget year is the agreed reserve. Not under Levy Income."
     res["B12"] = "Interest received"
     if interest_rows:
@@ -4661,7 +4661,8 @@ def generate_excel(state: dict) -> BytesIO:
             res.cell(row, 5).alignment = Alignment(vertical="center", wrap_text=True)
         res.row_dimensions[row].height = 22
 
-    res_frame(5, 8, 2, 5)
+    res_frame(5, 5, 2, 5)
+    res_frame(6, 8, 2, 5)
     res_frame(9, over_row, 2, 5)
 
     plan_title = over_row + 2
@@ -6842,7 +6843,7 @@ def pr_slides(pack: dict) -> list:
                 {"where": "Last year’s contribution", "do": "Locked. Do not type on it.", "why": "What owners paid into the reserve in the actual year. Change it on the Reserve fund tab."},
                 {"where": "Opening reserve balance", "do": "Locked. Do not type on it.", "why": "First day of the actual year. Change it on the Reserve fund tab."},
                 {"where": "Agreed reserve — type the rand", "do": "Yellow. The only number the meeting changes in this block.", "why": "The reserve for the whole year, in rands. Not a percentage. " + reserve_where},
-                {"where": "Reserve increase", "do": "White. Leave it.", "why": "This year’s reserve compared with last year’s contribution. The reserve on its own. Not added to the ordinary levy %."},
+                {"where": "Reserve increase", "do": "Above the meeting block. White. Leave it.", "why": "This year’s reserve compared with last year’s contribution. Same place as the ordinary levy % on the Budget sheet. This page only. Not added to the ordinary levy %."},
             ],
         ),
     ]
@@ -7380,7 +7381,7 @@ def main():
         money(_reserve_now),
         delta=None if _reserve_pct is None else f"{_reserve_pct:+.1f}%",
     )
-    st.caption("The ordinary levy % and the reserve % are side by side at the top of the Budget sheet. They are not added together. Neither % is on the PQ sheet.")
+    st.caption("The ordinary levy % is on the Budget sheet only. The reserve % is on the Reserve sheet only. They are not on the same page, and neither % is on the PQ sheet.")
     xanadu_left = 0.0
     for r in (s.get("expenditure") or []) + (s.get("hoa_expense") or []):
         d = (r.get("desc") or "").lower()
@@ -7620,7 +7621,7 @@ On each cost tab you have Actual, % Increase, Budgeted yearly, Monthly, and Note
 - The Excel sheet shows rands. Yellow cells are Budgeted yearly.
 - Some complexes also want the %. On **Download**, tick **Include the % column**, then click **Build Excel file**. The % is worked out from Actual and Budgeted yearly. Change the yellow rand and the % changes. Do not type on the %. Typing 10% on the sheet does not change the rand, so the meeting cannot underbudget.
 - Leave the tick off when the complex only wants rands.
-- On **Download**, **Show the ordinary levy increase %** puts the ordinary levy % and the reserve % side by side at the top of the **Budget** sheet. They are not added together. Neither % is on the PQ sheet. The reserve % is also on the **Reserve** sheet. Tick it when the increase is small. Leave it off when the increase is high. The % follows the rand. It does not change the rand.
+- On **Download**, **Show the ordinary levy increase %** puts that % above the meeting block on the **Budget** sheet only. It is not on the PQ sheet and not on the Reserve sheet. The reserve % is above the meeting block on the **Reserve** sheet only. The two are not on the same page. Tick it when the increase is small. Leave it off when the increase is high. The % follows the agreed rand. It does not change the rand.
 - If Actual is 0, type the Budgeted yearly. A % cannot make a rand from nothing.
 - **Monthly** is yearly ÷ 12. You cannot type it.
 - **Notes** go to the Comments column on the Excel sheet.
@@ -7842,7 +7843,7 @@ The names do not have to be identical. Sand beds, tree felling, windows, stairca
 ### 19. The meeting
 You prepare the budget. The trustees decide in the meeting.
 
-**Download Excel** on the Download tab. Tick **Include the % column** only when this complex wants a % on each line. Tick **Show the ordinary levy increase %** only when the increase is small enough to show the PRs. Leave it off when the increase is high. That tick puts the ordinary levy % and the reserve % side by side at the top of the Budget sheet. They are not added together. Neither % is on the PQ sheet. The reserve % is also on the Reserve sheet. Tick **Actuals are estimates** when the Actual column is not a full 12 months. The notice sits in a large box to the right of the logo. Then click **Build Excel file**. **BUDGET** is the levy. **RESERVE** is the reserve fund. **PQ** is the invoice. **EACH UNIT** is what each owner pays. **10 YMP** is the plan.
+**Download Excel** on the Download tab. Tick **Include the % column** only when this complex wants a % on each line. Tick **Show the ordinary levy increase %** only when the increase is small enough to show the PRs. Leave it off when the increase is high. That % is above the meeting block on the Budget sheet only. The reserve % is above the meeting block on the Reserve sheet only. They are not on the same page, and neither % is on the PQ sheet. Tick **Actuals are estimates** when the Actual column is not a full 12 months. The notice sits in a large box to the right of the logo. Then click **Build Excel file**. **BUDGET** is the levy. **RESERVE** is the reserve fund. **PQ** is the invoice. **EACH UNIT** is what each owner pays. **10 YMP** is the plan.
 
 The % on the sheet follows the yellow rand. It does not drive the rand. The meeting still agrees a rand on **Agreed increase**, not a %.
 
@@ -8868,7 +8869,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         st.checkbox(
             "Show the ordinary levy increase %",
             key="show_levy_pct",
-            help="Puts the ordinary levy % and the reserve % side by side at the top of the Budget sheet. They are not added together. Neither % is on the PQ sheet. The reserve % is also on the Reserve sheet.",
+            help="Puts the ordinary levy % above the meeting block on the Budget sheet only. The reserve % is on the Reserve sheet, in the same place above its own meeting block. They are not on the same page.",
         )
         st.checkbox(
             "Actuals are estimates — show the notice next to the logo",
