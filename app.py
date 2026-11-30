@@ -2009,12 +2009,14 @@ def cell_num(v) -> float:
         return 0.0
 
 
-def save_editor(edited: pd.DataFrame, previous: list, rm: bool, municipal: bool = False, plan: bool = False) -> list:
+def save_editor(edited: pd.DataFrame, previous: list, rm: bool, municipal: bool = False, plan: bool = False, keep_blank: bool = False) -> list:
     out = []
     records = edited.to_dict("records")
     for i, rec in enumerate(records):
         desc = str(rec.get("Description") or "").strip()
-        if not desc or desc.lower() in ("none", "nan"):
+        if desc.lower() in ("none", "nan"):
+            desc = ""
+        if not desc and not keep_blank:
             continue
         prev = {}
         if i < len(previous) and norm(previous[i].get("desc") or "") == norm(desc):
@@ -3576,7 +3578,8 @@ def generate_excel(state: dict) -> BytesIO:
             else:
                 inp(ws.cell(r, 6), abs(y), MONEY)
             note = clean_note(it.get("note"))
-            if fam in ("boathouse", "boatport"):
+            if write_bucket.get("name") == "projects" and act < 0.5 and abs(y) < 0.5 and not note:
+                note = "Blank line for the meeting. Type the job in the yellow name and the rand in Budgeted yearly. Zero does not change the levy."
                 extra = "Same % as the ordinary levy. Locked. Do not type on it."
                 note = f"{note} | {extra}".strip(" |") if note else extra
             if ins:
@@ -3874,11 +3877,7 @@ def generate_excel(state: dict) -> BytesIO:
         write_bucket["name"] = "special"
         a, b = write(s.get("special") or [], in_levy=True, no_pct=True)
         tot("Total 10-year maintenance projects", a, b)
-    proj_items = [
-        x for x in (s.get("projects") or [])
-        if str(x.get("desc") or "").strip()
-        and (abs(float(x.get("actual") or 0)) > 0.5 or abs(float(x.get("yearly") or 0)) > 0.5)
-    ]
+    proj_items = [x for x in (s.get("projects") or []) if isinstance(x, dict)]
     if proj_items:
         bar("SPECIAL PROJECTS")
         hdr()
@@ -4917,6 +4916,9 @@ def _apply_budget_sheet(wb, data: dict, wb_values=None) -> None:
     for sec, items in list(sections.items()):
         if not isinstance(items, list):
             continue
+        if sec == "projects":
+            sections[sec] = [it for it in items if isinstance(it, dict)]
+            continue
         seen = {}
         cleaned = []
         for it in items:
@@ -5592,7 +5594,7 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
             disabled=["Monthly", "Over / under"] if plan else ["Monthly"],
         )
     if sort_name or sort_gl:
-        saved_rows = place_moved(key, save_editor(edited, items, rm, municipal=(key == "municipal"), plan=plan))
+        saved_rows = place_moved(key, save_editor(edited, items, rm, municipal=(key == "municipal"), plan=plan, keep_blank=(key == "projects")))
         if key == "levy":
             saved_rows = [r for r in saved_rows if family(r.get("desc") or "") != "reserve"] + hidden_reserve
         st.session_state.sections[key] = sort_lines(saved_rows, "gl" if sort_gl else "name")
@@ -5601,7 +5603,7 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
         st.rerun()
     saved = st.button("Save this section", type="primary", key=f"save_{key}")
     if saved:
-        saved_rows = place_moved(key, save_editor(edited, items, rm, municipal=(key == "municipal"), plan=plan))
+        saved_rows = place_moved(key, save_editor(edited, items, rm, municipal=(key == "municipal"), plan=plan, keep_blank=(key == "projects")))
         if key == "levy":
             saved_rows = [r for r in saved_rows if family(r.get("desc") or "") != "reserve"] + hidden_reserve
         if key in ("expenditure", "rm"):
@@ -6714,7 +6716,7 @@ def pr_slides(pack: dict) -> list:
             {"where": "Next year", "do": "Yellow, if the meeting changes that bill", "why": "On the sheet this column is called Budgeted Yearly. Leave it unless that bill must change."},
             {"where": "Each month", "do": "Next year divided by 12", "why": "Not a second charge."},
             {"where": "A note", "do": "Why the line moved", "why": "Read the note before you change the yellow amount."},
-            {"where": "Special projects", "do": "Jobs that cannot wait", "why": "Still on this Budget sheet, after tax. Inside the ordinary levy. Not the reserve. Not the 10-year plan. A job with no amount is not on the sheet."},
+            {"where": "Special projects", "do": "Jobs that cannot wait", "why": "Still on this Budget sheet, after tax. Inside the ordinary levy. Not the reserve. Not the 10-year plan. A blank line is on the sheet so the meeting can add a job. Zero does not change the levy until they type a rand."},
         ],
         "Go line by line. Say what it is, what it was, and what it will be. A line that says it is not in the levy is not added again.",
     ))
@@ -6748,7 +6750,7 @@ def pr_slides(pack: dict) -> list:
                 [
                     {"where": "What it is", "do": "A job that must be done this year.", "why": "A gate motor, a pump, a repair that cannot wait. Not a saving for later."},
                     {"where": "Where the money comes from", "do": "The ordinary levy.", "why": "Owners pay it in the levy. It is not taken off the reserve."},
-                    {"where": "Yellow", "do": "Budgeted yearly, only if the meeting changes that job.", "why": "Change the rand and the levy moves. Leave it if the job stays."},
+                    {"where": "Yellow", "do": "The name and Budgeted yearly.", "why": "A blank line is there so the meeting can add a job. Type the name and the rand. The levy moves when the rand is not zero. Leave it at zero if the job is not agreed."},
                     {"where": "Not this block", "do": "The 10-year plan.", "why": "A job for a later year stays on the RESERVE sheet. Do not add the same job here as well."},
                 ],
                 "Say this. These jobs are part of the levy. They are not the reserve. If a job can wait, it belongs on the 10-year plan, not here.",
@@ -7593,9 +7595,9 @@ This is its own tab, **Special projects**. Use it only for a job that must be do
 It is part of the ordinary levy. It is not the reserve fund. It is not the 10-year plan.
 
 - Type the job name, the **Actual** if it was already spent, and the **Budgeted yearly**. Then **Save this section**.
-- Add a row for each job. Delete the blank row if this complex has none.
-- A row with no amount is left off the Excel sheet. It does not change the levy.
-- On the **Budget** sheet the block is called **SPECIAL PROJECTS**. The ordinary levy adds those rands. The **RESERVE** sheet does not show them.
+- Add a row for each job the meeting might add, even if the name and the amount are still blank. Those blank lines go onto the Excel sheet. The name and Budgeted yearly are yellow. Zero does not change the levy until someone types a rand.
+- Delete a blank row only when this complex will not add that job.
+- On the **Budget** sheet the block is called **SPECIAL PROJECTS**. The ordinary levy adds the rands that are typed. The **RESERVE** sheet does not show them.
 - **EACH UNIT** shows a Special projects column only when there is an amount. That is each unit’s share of the same levy. It is not a second charge.
 - Yellow on the sheet is **Budgeted yearly**. If the meeting changes that rand, the levy moves with it.
 - If a line landed on Expenditure or Repairs by mistake, use **Move to → Special projects**, then Save.
@@ -7698,7 +7700,7 @@ Do not use **Erase everything** unless you mean to wipe the screen. Download fir
 It goes in the same order as the workbook. The sheet itself is on the slides, so Excel does not have to be open.
 
 1. **BUDGET sheet.** Start at the top. Yellow is the only place the meeting types. **Required Annual Levy** is the bills added up. **Agreed increase** is the rand they accept. Type **0** if the levy must stay what owners pay now. The PQ then stays the same. The pink row is the gap. **Above zero means costs remain higher.** It is not added again. Then go down the sheet, one block at a time: levy income, other income, recoveries, the city bill, expenditure, repairs, personnel, tax, then special projects. Say what the line is, what it was, and what it will be. A line that says it is not in the levy is not added again.
-2. **Special projects** are on that same Budget sheet, after tax. These jobs cannot wait. They are inside the ordinary levy. They are not the reserve and not the 10-year plan.
+2. **Special projects** are on that same Budget sheet, after tax. These jobs cannot wait. They are inside the ordinary levy. They are not the reserve and not the 10-year plan. A blank line is there so the meeting can add a job. The yellow name and the yellow rand are where they type. Zero does not change the levy.
 3. **RESERVE sheet.** This is separate from the normal budget. The yellow **Agreed reserve** is at the top of this sheet. Under that, the actual year shows what was budgeted and what was spent. The budget year is underneath, not beside it, so the sheet prints. Those amounts are yellow. The meeting can change them. The closing balance subtracts **what was spent**, not what was only budgeted. Bank charges stay on Expenditure.
 4. **PQ sheet.** Go across one unit, then the next. **Pay now** is what they pay today. **Will pay this year** is the new ordinary levy. **Levy change** is the difference, ordinary levy only. **Reserve change** is this year’s reserve minus last year’s, for that unit. **Total change** adds those two. It tells the meeting how much more, or less, that owner pays for the levy and the reserve together. Do not add those three into the invoice Total. The Total on the right is the bill: levy, reserve, CSOS and any fixed charge. CSOS is 2% of (that unit’s levy minus R500), never more than R40. If the reserve is inside the levy, the sheet shows **Ordinary levy** and **Reserve fund** apart, and **Will pay this year** is those two added.
 
@@ -8123,7 +8125,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             "projects",
             "Special projects",
             "Jobs that must be done now. They are part of the ordinary levy. They are not the reserve fund and not the 10-year plan. "
-            "Type the actual and the budgeted yearly, then Save. Add a row for each job. Delete the blank row if there is none.",
+            "Add a row for each job the meeting might add, even if it is still blank. Save, then download. "
+            "The blank line is on the Excel sheet. Yellow is the name and Budgeted yearly. Zero does not change the levy until a rand is typed.",
             reorder=True,
             move=True,
         )
