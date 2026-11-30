@@ -6133,20 +6133,20 @@ def _subs_sentence(r: dict) -> str:
 
 def _say(name: str, actual: float, yearly: float, where: str, note: str = "", extra: str = "", subs: str = "") -> str:
     if actual < 0.5 and yearly >= 0.5:
-        lead = f"There was no {name} last year. This budget is {money(yearly)}."
+        lead = f"New guest. There was no {name} last year. This year it arrives at {money(yearly)}."
     elif yearly < 0.5 and actual >= 0.5:
-        lead = f"{name} was {money(actual)}. This budget is R 0.00. That is {money(actual)} less."
+        lead = f"Off the list. {name} was {money(actual)}. This budget is R 0.00, so that {money(actual)} does not have to be collected."
     elif actual < 0.5 and yearly < 0.5:
-        lead = f"{name} has no amount."
+        lead = f"{name} is a blank. Nothing last year, nothing this year. It does not move the levy."
     else:
         diff = yearly - actual
         if abs(diff) < 0.5:
-            move = "That is the same as last year."
+            move = "Same as last year. No drama."
         elif diff > 0:
             move = f"That is {money(diff)} more."
         else:
-            move = f"That is {money(-diff)} less."
-        lead = f"{name} was {money(actual)}. This budget is {money(yearly)}. {move}"
+            move = f"That is {money(-diff)} less. Yes, less."
+        lead = f"{name}. Last year {money(actual)}. This year {money(yearly)}. {move}"
     bits = [lead]
     if where:
         bits.append(where)
@@ -6155,7 +6155,7 @@ def _say(name: str, actual: float, yearly: float, where: str, note: str = "", ex
     if extra:
         bits.append(extra)
     if note:
-        bits.append("Your note: " + note)
+        bits.append("The note on the sheet: " + note)
     return " ".join(bits)
 
 
@@ -6275,8 +6275,8 @@ def _levy_story(state: dict, current_m: float) -> dict:
     inside = reserve > 0.5
     if inside:
         say = (
-            f"Do not stop at the one bigger levy. The running costs are {money(costs_m)} a month for the whole complex. "
-            f"The reserve inside that number is {money(reserve_m)} a month. They have not been paying a reserve, and there is no second line, so it looks like one increase."
+            f"Do not let the one bigger number fool you. The running costs are {money(costs_m)} a month for the whole complex. "
+            f"The reserve hiding inside that number is {money(reserve_m)} a month. Two stories. One levy. Do not add the percentages together."
         )
         if units and current_m > 0:
             say += (
@@ -6287,8 +6287,8 @@ def _levy_story(state: dict, current_m: float) -> dict:
     else:
         own = reserve_contribution(state)
         say = (
-            f"The ordinary levy is only the running costs, {money(costs_m)} a month for the whole complex. "
-            f"The reserve is its own line, {money(own / 12.0)} a month. It is not inside the levy."
+            f"The ordinary levy is the grocery run: {money(costs_m)} a month for the whole complex. "
+            f"The reserve is the jar on the other shelf: {money(own / 12.0)} a month. It is not inside the levy, and its percentage is not added to the levy percentage."
         )
     shifts = []
     for key in ("municipal", "expenditure", "rm", "personnel", "tax", "projects"):
@@ -6444,8 +6444,8 @@ def pr_pack(state: dict) -> dict:
     block = _section(
         "Levy income",
         levy_lines,
-        "Say this. This is the money owners pay to run the complex. "
-        "Go one line at a time. If a line says it is not inside the levy, do not add it again.",
+        "Picture the grocery run. This is the money owners pay to keep the place going. "
+        "One line at a time. If a line says it is not inside the levy, do not sneak it in again.",
     )
     if block:
         sections.append(block)
@@ -6479,17 +6479,17 @@ def pr_pack(state: dict) -> dict:
         other_lines.append(line)
     if other_yearly < 0.5 and other_actual > 0.5:
         other_intro = (
-            f"Say this. Last year this income was {money(other_actual)}. This budget is R 0.00. "
-            "We do not count on arrears, bank interest or penalties, so we do not budget them. "
-            "That does not change the levy. If someone asks why the levy did not drop by this amount, say we never used it to pay the bills."
+            f"Last year this little extra was {money(other_actual)}. This budget parks it at R 0.00. "
+            "We do not count on arrears, bank interest or penalties. "
+            "Leaving it out does not make the levy higher. We never used it to pay the bills."
         )
     elif lowers:
         other_intro = (
-            "Say this. " + ", ".join(lowers) + " lowers the ordinary levy. "
-            "Any line that is not ticked is only for the record. It does not change what owners pay."
+            "A small cheer. " + ", ".join(lowers) + " lowers the ordinary levy. "
+            "Anything not ticked is just a note. It does not change what owners pay."
         )
     else:
-        other_intro = "Say this. This income is on the books. It does not change the ordinary levy unless a line says it does."
+        other_intro = "On the books, not in the levy. It does not change what owners pay unless a line says it does."
     block = _section("Other income", other_lines, other_intro)
     if block:
         sections.append(block)
@@ -6502,8 +6502,8 @@ def pr_pack(state: dict) -> dict:
     block = _section(
         "Recovery income",
         rec_lines,
-        "Say this. This is not extra money. Each amount pays a cost that is already on the budget. "
-        "The cost stays on the books. This recovery comes off that cost, so owners are not billed twice.",
+        "Not a bonus. Each amount pays a cost that is already on the list. "
+        "The cost stays. This recovery takes it off, so owners are not billed twice.",
     )
     if block:
         sections.append(block)
@@ -6585,9 +6585,9 @@ def pr_pack(state: dict) -> dict:
             })
         block["lines"].extend(extra_lines)
         block["intro"] = (
-            "Say this. Add what the city charged. Take off what owners paid back. What is left is what the levy must cover next year. "
-            "A shortfall is this year, and it is already counted. Do not add it again. "
-            "If the reserve already paid part of the municipal account, that rand is off the actual and the reserve carry-over is lower. It is not in next year's levy."
+            "The city bill, minus what owners paid back. What is left is what the levy must cover. "
+            "A shortfall is already counted. Do not add it again. "
+            "If the reserve already paid part of the municipal account, that rand is off the actual and the jar is lower. It is not in next year's levy."
         )
         sections.append(block)
 
@@ -6608,23 +6608,21 @@ def pr_pack(state: dict) -> dict:
             lines.append(_one(state, r, _cost_where(state, r), extra))
         intros = {
             "Expenditure": (
-                "Say this. These are the everyday bills, not repairs and not wages. "
-                "Yellow is next year. If a line is inside the levy, owners pay it in the levy. If it says the invoice, it is extra and not in the levy."
+                "The everyday bills. Not repairs, not wages. "
+                "Yellow is next year. If a line is inside the levy, owners pay it there. If it says the invoice, it is extra and not in the levy."
             ),
             "Repairs and maintenance": (
-                "Say this. These are repairs. Yellow is next year. The reserve pays a repair only when the line says so."
+                "Things that broke, or might. Yellow is next year. The jar pays a repair only when the line says so."
             ),
             "Personnel": (
-                "Say this. These are the people who work here. Owners pay this inside the levy."
+                "The people who keep the place standing. Owners pay this inside the levy."
             ),
             "Tax": (
-                "Say this. This is tax on interest and other income, not on the levies. The first R 50,000.00 is free."
+                "Tax on interest and other income, not on the levies. The first R 50,000.00 is free. Levies are not the taxman's snack."
             ),
             "Special projects": (
-                "Say this. Stop here before the reserve. These jobs cannot wait. Owners pay them in the ordinary levy this year. "
-                "They are not the reserve fund and they are not the 10-year plan. "
-                "Yellow is the amount for the job. If the meeting changes it, the levy moves. "
-                "A job that can wait stays on the reserve sheet. Do not add the same job in both places."
+                "Jobs that cannot wait. They sit on this sheet, inside the ordinary levy, not in the jar and not on the 10-year plan. "
+                "Yellow is the amount. Change it and the levy moves. A job that can wait stays on the reserve sheet. Do not pay for it twice."
             ),
         }
         block = _section(title, lines, intros.get(title, ""))
@@ -6640,8 +6638,8 @@ def pr_pack(state: dict) -> dict:
     block = _section(
         "On the invoice, not in the levy",
         fixed_lines,
-        "Say this. Owners pay this on the invoice, the same rand each, on top of the levy. "
-        "It is not inside the ordinary levy. The cost stays on the books so we can still see what we pay the contractor.",
+        "Same rand for every owner, on the invoice, on top of the levy. "
+        "Not inside the ordinary levy. The cost stays on the books so we can still see what we pay.",
     )
     if block:
         sections.append(block)
@@ -6653,7 +6651,7 @@ def pr_pack(state: dict) -> dict:
         block = _section(
             "Other estate",
             hoa,
-            "Say this. This belongs to the other estate. It passes through us. It is not our ordinary levy and we do not spend it.",
+            "This belongs to the other estate. It passes through. It is not our grocery run and we do not spend it.",
         )
         if block:
             sections.append(block)
@@ -6727,21 +6725,20 @@ def pr_pack(state: dict) -> dict:
             "title": "Reserve fund budget",
             "lines": reserve_lines,
             "intro": (
-                "Say this. This is the savings account for the big jobs. It is not the monthly levy. "
-                "Spent is what was already paid. A budget with no spend is not taken off. "
+                "The jar for the big jobs. Not the monthly grocery run. "
+                "Spent is what was already paid. A budget with nothing spent is not taken off. "
                 + (
                     f"The {budget_year_label(state)} column takes off that year's jobs."
                 )
-                + " The opening is the first day of the actual year, not the balance today. Do not add that year's contribution or interest into that figure."
+                + " The opening is the first morning of the actual year, not today's bank app. Do not pour that year's contribution or interest into that opening figure."
             ),
         })
 
     close = (
-        "Say this at the end. Only the yellow numbers may be changed. "
-        "Leave a yellow number as it is to keep the true increase. Type 0 on the agreed increase if the levy must stay the same. "
-        "If they type a smaller rand, the pink line shows what is still short. That pink number is not added again. "
-        "A smaller levy does not make a bill smaller. The meeting must say which bill comes down, or that the reserve pays it. "
-        "Do not type on a white cell. Those are formulas."
+        "Only the yellow numbers may change. Leave the yellow rand to keep the true increase. "
+        "Type 0 on the agreed increase if the levy must stay exactly where it is. "
+        "A smaller yellow rand does not shrink a bill. The meeting must name the bill that comes down, or say the jar pays it. "
+        "The pink number is the gap. It is not added again. White cells are the calculator. Sit on your hands."
     )
     movers = []
     for sec in sections:
@@ -6795,56 +6792,60 @@ def pr_slides(pack: dict) -> list:
         "It is not inside the ordinary levy. Changing this yellow rand does not change the levy. It changes the reserve sheet and the reserve column on the PQ."
     )
 
-    def guide(sheet, title, lead, steps, say=""):
-        return {"kind": "guide", "sheet": sheet, "title": title, "lead": lead, "steps": steps, "say": say}
+    def guide(sheet, title, lead, steps, say="", pic=""):
+        return {"kind": "guide", "sheet": sheet, "title": title, "lead": lead, "steps": steps, "say": say, "pic": pic}
 
     slides = [
-        {"kind": "title", "name": pack["name"], "year": pack.get("year") or ""},
+        {"kind": "title", "name": pack["name"], "year": pack.get("year") or "", "pic": "welcome"},
         guide(
-            "The workbook",
-            "Three sheets. Top to bottom.",
-            "Sit with this presentation. The sheets are on the slides. Excel does not have to be open to follow the meeting. Excel is only used afterwards, to type the yellow number they agreed.",
+            "The tour",
+            "Three stops. Do not wander off.",
+            "Excel can stay closed. The sheets are on these slides. We open Excel only at the end, to type the yellow number the meeting agreed.",
             [
-                {"where": "1. BUDGET", "do": "What the complex spends, then what owners pay", "why": "Start at the yellow box at the top. That is the only number the meeting has to agree for the levy."},
-                {"where": "2. RESERVE", "do": "The savings for the big jobs", "why": "Money in the bank, what owners add this year, and the jobs the plan pays. It is not the monthly levy."},
-                {"where": "3. PQ", "do": "What each unit pays", "why": "The sheet works this out from the yellow number. Nobody types a unit by hand."},
+                {"where": "1. The grocery run", "do": "BUDGET. What it costs, then what owners pay", "why": "Start at the yellow box at the top. That is the only levy number the meeting has to agree."},
+                {"where": "2. The jar", "do": "RESERVE. Savings for the big jobs", "why": "Money already in the bank, what owners add this year, and the jobs the plan pays. Not the monthly levy. Its own percentage."},
+                {"where": "3. The front doors", "do": "PQ. One envelope per unit", "why": "The sheet does the sums from the yellow number. Nobody types a unit by hand."},
             ],
+            pic="welcome",
         ),
         guide(
             "Colours",
-            "Yellow is the only place you type",
-            "If it is not yellow, leave it. The sheet works the rest out.",
+            "Four colours. One of them is the pen.",
+            "If it is not yellow, sit on your hands. The sheet does the rest, and it is better at sums than we are.",
             [
-                {"where": "Yellow", "do": "Type here", "why": "At the top: the agreed levy, and the agreed reserve. Further down: a bill, only if the meeting changes that bill."},
-                {"where": "White", "do": "Leave it", "why": "A formula. It moves when a yellow number moves."},
-                {"where": "Pink", "do": "Read it. Do not type.", "why": "A shortfall, a gap, or an overspend. It is not added again."},
-                {"where": "Pale blue", "do": "A total", "why": "Do not type a total."},
+                {"where": "Yellow", "do": "The only pen in the room", "why": "The agreed levy, the agreed reserve, and a bill only if the meeting changes that bill."},
+                {"where": "White", "do": "The calculator. It has opinions.", "why": "Leave it. It moves when a yellow number moves."},
+                {"where": "Pink", "do": "The sheet clearing its throat", "why": "A gap or a hole. Read it. Do not add it. Do not type on it."},
+                {"where": "Pale blue", "do": "Already added up", "why": "Typing a total would count it twice. Please don't."},
             ],
+            pic="pencil",
         ),
         guide(
             "BUDGET sheet",
-            "Start at the top. Do not scroll yet.",
-            "The first block is the levy decision.",
+            "Stop scrolling. The vote is at the top.",
+            "Everything under this box is the shopping list. This box is the decision.",
             [
-                {"where": "Required Annual Levy", "do": "White. Leave it.", "why": f"Add up the bills. That is {pack.get('costs_year') or 'the yearly total'} for the year, {pack.get('costs_month') or 'the monthly total'} a month. This is not the levy until the meeting agrees it."},
-                {"where": "Required Increase in Levies", "do": "White. Leave it.", "why": "How many more rands the bills need than what owners pay now. It is not last year's cash in the bank."},
-                {"where": "Agreed increase — type the rand", "do": "Yellow. This is the one you change.", "why": "Leave it if owners must pay the full increase. Type 0 if the levy must stay exactly what they pay now. Type another rand only if the meeting agrees a different increase. It is rands, not a percentage."},
-                {"where": "Total Annual Levy for the Complex", "do": "White. It follows the yellow.", "why": "What they pay now, plus the yellow rand. If the yellow rand is 0, they pay the same and every unit on the PQ stays the same."},
-                {"where": "Ordinary levy increase", "do": "At the top, only if you can see it.", "why": "The ordinary levy only. It follows the yellow rand. It does not include the reserve. The reserve has its own % on the Reserve sheet. The two are not added together."},
-                {"where": "Above zero means costs remain higher", "do": "Pink. Read it. Do not add it.", "why": "Above zero means the bills are still higher than the levy. Below zero means the bills are lower and the levy was not cut."},
+                {"where": "Required Annual Levy", "do": "White. The bills, added up.", "why": f"That is {pack.get('costs_year') or 'the yearly total'} for the year, {pack.get('costs_month') or 'the monthly total'} a month. Not the levy until the meeting agrees it."},
+                {"where": "Required Increase in Levies", "do": "White. How much more the bills need.", "why": "More rands than owners pay now. Not last year's cash in the bank."},
+                {"where": "Agreed increase — type the rand", "do": "Yellow. This is the pen.", "why": "Leave it to keep the true increase. Type 0 if the levy must stay put. Type another rand only when the meeting agrees. Rands, not a percentage."},
+                {"where": "Total Annual Levy for the Complex", "do": "White. What they pay now, plus the yellow rand.", "why": "Type 0 and every unit on the PQ stays the same."},
+                {"where": "Ordinary levy increase", "do": "The grocery-run percentage only.", "why": "It follows the yellow rand. It does not include the reserve. The jar has its own percentage on the Reserve sheet. Never add the two."},
+                {"where": "Above zero means costs remain higher", "do": "Pink. A warning, not a second bill.", "why": "Above zero, the bills are still bigger than the levy. Below zero, the bills dropped and the levy was not cut."},
             ],
-            "Say this. Typing a lower rand does not make a bill smaller. It only says what owners will pay. If it is short, the meeting still has to say which bill comes down, or that the reserve pays it.",
+            "A smaller yellow rand does not shrink a bill. It only changes what owners pay. If it is short, name the bill that comes down, or say the jar pays it.",
+            pic="pencil",
         ),
         guide(
             "RESERVE sheet",
-            "The reserve decision is on the reserve sheet",
-            "It is not on the normal budget. Open RESERVE. The yellow agreed reserve is at the top.",
+            "Different shelf. Different percentage.",
+            "The jar is not on the grocery sheet. The yellow agreed reserve is at the top of RESERVE.",
             [
-                {"where": "Last year’s contribution", "do": "Locked. Do not type on it.", "why": "What owners paid into the reserve in the actual year. Change it on the Reserve fund tab."},
-                {"where": "Opening reserve balance", "do": "Locked. Do not type on it.", "why": "First day of the actual year. Change it on the Reserve fund tab."},
-                {"where": "Agreed reserve — type the rand", "do": "Yellow. The only number the meeting changes in this block.", "why": "The reserve for the whole year, in rands. Not a percentage. " + reserve_where},
-                {"where": "Reserve increase", "do": "Above the meeting block. White. Leave it.", "why": "This year’s reserve compared with last year’s contribution. Same place as the ordinary levy % on the Budget sheet. This page only. Not added to the ordinary levy %."},
+                {"where": "Last year’s contribution", "do": "Locked. Hands off.", "why": "What owners paid into the jar in the actual year. Change it on the Reserve fund tab, not here."},
+                {"where": "Opening reserve balance", "do": "Locked. The first morning of that year.", "why": "Not the year-end closing, and not today's bank app. Change it on the Reserve fund tab."},
+                {"where": "Agreed reserve — type the rand", "do": "Yellow. The only pen on this page.", "why": "The reserve for the whole year, in rands. Not a percentage. " + reserve_where},
+                {"where": "Reserve increase", "do": "Above the meeting block. White.", "why": "This year’s jar compared with last year’s contribution. This page only. Not added to the ordinary levy percentage."},
             ],
+            pic="split",
         ),
     ]
     levy_grid = (pack.get("grids") or {}).get("levy") or {}
@@ -6857,15 +6858,16 @@ def pr_slides(pack: dict) -> list:
         "banner": pack.get("banner") or pack.get("diff") or "",
         "year_now": pack.get("year_now") or "",
         "year_new": pack.get("year_new") or "",
+        "pic": "split",
     })
     if why.get("say"):
-        slides.append({"kind": "why", **{k: why[k] for k in ("inside", "now", "costs", "reserve", "levy", "say")}})
+        slides.append({"kind": "why", "pic": "split", **{k: why[k] for k in ("inside", "now", "costs", "reserve", "levy", "say")}})
     if why.get("shifts"):
         slides.append({"kind": "shifts", "items": why["shifts"]})
     slides.append(guide(
         "BUDGET sheet",
-        "Now scroll down. One block at a time.",
-        "Levy income, other income, recoveries, the city bill, expenditure, repairs, personnel, tax, then special projects. Same order as the sheet.",
+        "Now the shopping list. One aisle at a time.",
+        "Same order as the sheet. Last year is what already happened. Yellow is next year. Each month is that yellow number divided by 12, not a second charge.",
         [
             {"where": "Last year", "do": "What already happened", "why": "On the sheet this column is called Actual."},
             {"where": "Next year", "do": "Yellow, if the meeting changes that bill", "why": "On the sheet this column is called Budgeted Yearly. Leave it unless that bill must change."},
@@ -6873,7 +6875,7 @@ def pr_slides(pack: dict) -> list:
             {"where": "A note", "do": "Why the line moved", "why": "Read the note before you change the yellow amount."},
             {"where": "Special projects", "do": "Jobs that cannot wait", "why": "Still on this Budget sheet, after tax. Inside the ordinary levy. Not the reserve. Not the 10-year plan. A blank line is on the sheet so the meeting can add a job. Zero does not change the levy until they type a rand."},
         ],
-        "Go line by line. Say what it is, what it was, and what it will be. A line that says it is not in the levy is not added again.",
+        "One line at a time. What it is, what it was, what it will be. If a line says it is not in the levy, do not sneak it back in.",
     ))
     reserve_done = False
     for sec in pack["sections"]:
@@ -6882,8 +6884,8 @@ def pr_slides(pack: dict) -> list:
             reserve_done = True
             slides.append(guide(
                 "RESERVE sheet",
-                "Open the RESERVE sheet. Start at the top.",
-                "This is not the monthly levy. This is the savings for the big jobs.",
+                "The jar, properly. Not the grocery run.",
+                "Opening, what goes in, interest, what the plan takes out, and what is left.",
                 [
                     {"where": "Opening reserve balance", "do": "Locked. Do not type on it.", "why": "The reserve bank balance on the first day of the actual year. Not the year-end closing, and not today's balance. Change it on the Reserve fund tab."},
                     {"where": "Reserve contributions", "do": "The budget column follows the yellow agreed reserve.", "why": reserve_where},
@@ -6892,7 +6894,8 @@ def pr_slides(pack: dict) -> list:
                     {"where": "Closing reserve balance", "do": "White. Leave it.", "why": "Actual year is opening, plus what was collected, plus interest, minus what was spent. The budget column starts from that figure and then subtracts the plan."},
                     {"where": "Overspent", "do": "Pink, only if it is above zero.", "why": "The hole. It is not added to the levy. Read it, do not type it."},
                 ],
-                "Then read the jobs. First the actual year: Budgeted, Spent, and Over / under. Under that, the yellow plan for the year you are budgeting. The meeting can change those yellow amounts. The closing subtracts Spent, not Budgeted.",
+                "Then the jobs. First the actual year: what was budgeted, what was spent, and over or under. Under that, the yellow plan for the year you are budgeting. The meeting can change those yellow amounts. The closing takes off what was spent, not what was only hoped for.",
+                pic="split",
             ))
             reserve_grid = (pack.get("grids") or {}).get("reserve") or {}
             if reserve_grid.get("rows"):
@@ -6900,15 +6903,15 @@ def pr_slides(pack: dict) -> list:
         if sec["title"] == "Special projects":
             slides.append(guide(
                 "BUDGET sheet",
-                "Special projects. These cannot wait.",
-                "This block is still on the BUDGET sheet, after tax. It is inside the ordinary levy. It is not the reserve and not the 10-year plan.",
+                "Jobs that cannot wait. Still on the grocery sheet.",
+                "After tax. Inside the ordinary levy. Not the jar. Not the 10-year plan.",
                 [
                     {"where": "What it is", "do": "A job that must be done this year.", "why": "A gate motor, a pump, a repair that cannot wait. Not a saving for later."},
                     {"where": "Where the money comes from", "do": "The ordinary levy.", "why": "Owners pay it in the levy. It is not taken off the reserve."},
                     {"where": "Yellow", "do": "The name and Budgeted yearly.", "why": "A blank line is there so the meeting can add a job. Type the name and the rand. The levy moves when the rand is not zero. Leave it at zero if the job is not agreed."},
                     {"where": "Not this block", "do": "The 10-year plan.", "why": "A job for a later year stays on the RESERVE sheet. Do not add the same job here as well."},
                 ],
-                "Say this. These jobs are part of the levy. They are not the reserve. If a job can wait, it belongs on the 10-year plan, not here.",
+                "Part of the grocery run, not the jar. If it can wait, it belongs on the 10-year plan. Do not pay for the same job twice.",
             ))
         slides.append({
             "kind": "section",
@@ -6968,10 +6971,11 @@ def pr_slides(pack: dict) -> list:
     pq_steps.append({"where": "CSOS and the Total", "do": "White. Leave them.", "why": "CSOS is 2% of (the levy minus R500), never more than R40. The Total is the bill: levy, reserve, CSOS and any fixed charge. Do not type a unit."})
     slides.append(guide(
         "PQ sheet",
-        "What each owner pays",
-        "One row is one unit. Nothing here is typed. Read across the row: what they pay now, what they will pay, then the three change columns, then the bill.",
+        "One front door at a time",
+        "One row is one home. Nothing here is typed. Pay now, will pay, the changes, then the bill. The percentages are not on this page.",
         pq_steps,
-        "Say this. The levy change is the ordinary levy only. The reserve change is separate. Total change adds the two. The Total on the right is the bill. Do not add the change columns into that bill again.",
+        "The levy change is the grocery run only. The reserve change is the jar only. Total change adds those rands. It is not a percentage, and it is not added again into the bill on the right.",
+        pic="doors",
     ))
     pq_grid = (pack.get("grids") or {}).get("pq") or {}
     if pq_grid.get("rows"):
@@ -6982,17 +6986,24 @@ def pr_slides(pack: dict) -> list:
             "lead": "Every unit is on this slide. Scroll if you need to. Nothing here is typed. It follows the yellow rand.",
             **pq_grid,
         })
-    slides.append({"kind": "close", "say": pack.get("close") or ""})
+    slides.append({"kind": "close", "say": pack.get("close") or "", "pic": "done"})
     return slides
 
 
 def pr_pack_html(pack: dict) -> str:
+    import base64
     logo = ""
     path = Path(__file__).parent / "domus_logo.jpeg"
     if path.exists():
-        import base64
         logo = "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+    pics = {}
+    art = Path(__file__).parent / "pr_art"
+    for name in ("welcome", "pencil", "split", "doors", "host", "done"):
+        pic = art / f"{name}.jpg"
+        if pic.exists():
+            pics[name] = "data:image/jpeg;base64," + base64.b64encode(pic.read_bytes()).decode("ascii")
     payload = json.dumps(pr_slides(pack), ensure_ascii=False)
+    pics_json = json.dumps(pics)
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -7041,6 +7052,8 @@ def pr_pack_html(pack: dict) -> str:
   button.ghost {{ background:transparent; color:#d7ebe3; }}
   .progress {{ height:4px; background:#24302b; }}
   .progress i {{ display:block; height:100%; background:#7eebc8; }}
+  .hero {{ width:100%; max-height:200px; object-fit:cover; object-position:center 28%; border-radius:16px; margin:8px 0 12px; }}
+  .hostbit {{ width:58px; height:58px; border-radius:50%; object-fit:cover; float:right; margin:0 0 8px 12px; border:3px solid #7eebc8; }}
 </style></head>
 <body>
 <div class="deck">
@@ -7056,6 +7069,7 @@ def pr_pack_html(pack: dict) -> str:
 </div>
 <script>
 const SLIDES = {payload};
+const PICS = {pics_json};
 const SHOW_PCT = {"true" if pack.get("show_pct") else "false"};
 const LOGO = {json.dumps(logo)};
 let i = 0;
@@ -7133,6 +7147,22 @@ function sheetTable(rows, reserve, highlight) {{
   wrap.appendChild(table);
   return wrap;
 }}
+function hero(name) {{
+  if (!name || !PICS[name]) return null;
+  const img = document.createElement("img");
+  img.className = "hero";
+  img.alt = "";
+  img.src = PICS[name];
+  return img;
+}}
+function hostBit(box) {{
+  if (!PICS.host) return;
+  const img = document.createElement("img");
+  img.className = "hostbit";
+  img.alt = "";
+  img.src = PICS.host;
+  box.insertBefore(img, box.firstChild);
+}}
 function render() {{
   const s = SLIDES[i];
   stage.replaceChildren();
@@ -7160,13 +7190,17 @@ function render() {{
   if (s.kind === "title") {{
     slide.appendChild(node("h1", "", s.name || "This complex"));
     if (s.year) slide.appendChild(node("p", "sub", s.year));
+    const pic = hero(s.pic || "welcome");
+    if (pic) slide.appendChild(pic);
     const say = node("div", "say");
-    say.appendChild(node("b", "", "For the meeting"));
-    say.appendChild(document.createTextNode("The sheets are on the slides. Excel does not have to be open. We go top to bottom: the BUDGET sheet, the RESERVE sheet, then the PQ sheet. Yellow is the only place the meeting types."));
+    say.appendChild(node("b", "", "Pull up a chair"));
+    say.appendChild(document.createTextNode("This is the budget, and nobody has to pretend they love spreadsheets. Three stops. By the last one you will know what owners pay, why it moved, and the one number you may touch. It is yellow. Everything else, sit on your hands."));
     slide.appendChild(say);
   }} else if (s.kind === "guide") {{
     slide.appendChild(node("h1", "", s.title || ""));
     if (s.lead) slide.appendChild(node("p", "sub", s.lead));
+    const pic = hero(s.pic);
+    if (pic) slide.appendChild(pic);
     (s.steps || []).forEach(function(step) {{
       const box = node("div", "num");
       box.style.marginTop = "10px";
@@ -7177,7 +7211,7 @@ function render() {{
     }});
     if (s.say) {{
       const say = node("div", "say");
-      say.appendChild(node("b", "", "Say this"));
+      say.appendChild(node("b", "", "The bit to remember"));
       say.appendChild(document.createTextNode(s.say));
       slide.appendChild(say);
     }}
@@ -7204,6 +7238,8 @@ function render() {{
   }} else if (s.kind === "number") {{
     const b = node("div", "banner " + (String(s.banner).includes("less") ? "down" : String(s.banner).includes("more") ? "up" : ""), s.banner);
     slide.appendChild(b);
+    const npic = hero(s.pic || "split");
+    if (npic) slide.appendChild(npic);
     const nums = node("div", "nums");
     [["Owners pay now", s.now + " a month"], ["This budget asks", s.new + " a month"], ["For the year", s.year_new]].forEach(function(pair) {{
       const box = node("div", "num");
@@ -7213,11 +7249,13 @@ function render() {{
     }});
     slide.appendChild(nums);
     const say = node("div", "say");
-    say.appendChild(node("b", "", "Say this"));
-    say.appendChild(document.createTextNode("This is the monthly levy only. The next slide splits it into running costs and reserve, so the increase is not one lump."));
+    say.appendChild(node("b", "", "The bit to remember"));
+    say.appendChild(document.createTextNode("This is the ordinary levy only. The jar has its own percentage, on its own sheet. We do not stir them into one soup."));
     slide.appendChild(say);
   }} else if (s.kind === "why") {{
-    slide.appendChild(node("h1", "", s.inside ? "The levy is two things" : "The levy is only the costs"));
+    slide.appendChild(node("h1", "", s.inside ? "Two stories. One levy." : "The grocery run and the jar"));
+    const wpic = hero(s.pic || "split");
+    if (wpic) slide.appendChild(wpic);
     const nums = node("div", "nums");
     const boxes = s.inside
       ? [["Running costs", s.costs + " a month"], ["Reserve inside the levy", s.reserve + " a month"], ["Owners are asked", s.levy + " a month"]]
@@ -7230,12 +7268,12 @@ function render() {{
     }});
     slide.appendChild(nums);
     const say = node("div", "say");
-    say.appendChild(node("b", "", "Say this"));
+    say.appendChild(node("b", "", "The bit to remember"));
     say.appendChild(document.createTextNode(s.say || ""));
     slide.appendChild(say);
   }} else if (s.kind === "shifts") {{
-    slide.appendChild(node("h1", "", "Say the ups with the downs"));
-    slide.appendChild(node("p", "sub", "A big new cost often has a saving next to it. Read them together."));
+    slide.appendChild(node("h1", "", "The plot twists"));
+    slide.appendChild(node("p", "sub", "A jump usually has a saving standing next to it. Read them as a pair, or the story is only half true."));
     (s.items || []).forEach(function(it) {{
       const box = node("div", "num");
       box.style.marginTop = "10px";
@@ -7261,23 +7299,26 @@ function render() {{
     slide.appendChild(node("h1", "", s.title));
     if (s.say) {{
       const say = node("div", "explain");
-      say.appendChild(node("b", "", "In plain words"));
+      say.appendChild(node("b", "", "In one breath"));
       say.appendChild(document.createTextNode(s.say.replace(/^Say this\\.\\s*/, "")));
       slide.appendChild(say);
     }}
     slide.appendChild(sheetTable(s.rows || [], s.reserve, ""));
     slide.appendChild(node("p", "key", "Last year is what already happened. Yellow is next year. Each month is that yellow number divided by 12. It is not added again."));
   }} else if (s.kind === "close") {{
-    slide.appendChild(node("h1", "", "Only the yellow amount may change"));
+    const pic = hero(s.pic || "done");
+    if (pic) slide.appendChild(pic);
+    slide.appendChild(node("h1", "", "You made it. One rule."));
     const say = node("div", "say");
-    say.appendChild(node("b", "", "Say this"));
+    say.appendChild(node("b", "", "The bit to remember"));
     say.appendChild(document.createTextNode(s.say || ""));
     slide.appendChild(say);
   }} else {{
     slide.appendChild(node("h1", "line", s.name));
     slide.appendChild(node("div", "banner line " + (s.tone || ""), s.headline || ""));
     const say = node("div", "say");
-    say.appendChild(node("b", "", "Say this"));
+    hostBit(say);
+    say.appendChild(node("b", "", "The bit to remember"));
     say.appendChild(document.createTextNode(s.say || ""));
     slide.appendChild(say);
     slide.appendChild(sheetTable([s], s.reserve, s.name));
@@ -7286,6 +7327,7 @@ function render() {{
   stage.appendChild(slide);
   document.getElementById("count").textContent = (i + 1) + " of " + SLIDES.length;
   document.getElementById("bar").style.width = ((i + 1) / SLIDES.length * 100) + "%";
+  document.getElementById("next").textContent = i === SLIDES.length - 1 ? "That's the tour" : "Keep going";
 }}
 function go(n) {{ i = Math.max(0, Math.min(SLIDES.length - 1, n)); render(); }}
 document.getElementById("next").onclick = function(e) {{ e.stopPropagation(); go(i + 1); }};
@@ -7303,7 +7345,7 @@ render();
 def show_pr_notes(state: dict) -> None:
     pack = pr_pack(state)
     st.subheader("Notes for the PR")
-    st.caption("A presentation of this budget. Click the picture, or use the arrow keys. One line at a time. Download it and press F for full screen in the meeting.")
+    st.caption("A short illustrated tour of this budget. Click the picture, or use the arrow keys. Funny on purpose. The rands are still the rands. Download it and press F for full screen.")
     html_doc = pr_pack_html(pack)
     st.components.v1.html(html_doc, height=760, scrolling=False)
     safe = re.sub(r"\s+", "_", pack["name"] or "budget")
