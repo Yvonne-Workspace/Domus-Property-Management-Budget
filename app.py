@@ -6850,7 +6850,7 @@ def pr_slides(pack: dict) -> list:
     ]
     levy_grid = (pack.get("grids") or {}).get("levy") or {}
     if levy_grid.get("rows"):
-        slides.append({"kind": "grid", "sheet": "BUDGET sheet", "title": "The top of the budget", "lead": "This is the sheet. Yellow is where the meeting types. Excel does not have to be open.", **levy_grid})
+        slides.append({"kind": "grid", "sheet": "BUDGET sheet", "title": "The top of the budget", "lead": "This is the sheet. Yellow is where the meeting types. Excel does not have to be open.", "pic": "pencil", **levy_grid})
     slides.append({
         "kind": "number",
         "now": pack["now"],
@@ -6863,7 +6863,7 @@ def pr_slides(pack: dict) -> list:
     if why.get("say"):
         slides.append({"kind": "why", "pic": "split", **{k: why[k] for k in ("inside", "now", "costs", "reserve", "levy", "say")}})
     if why.get("shifts"):
-        slides.append({"kind": "shifts", "items": why["shifts"]})
+        slides.append({"kind": "shifts", "pic": "spend", "items": why["shifts"]})
     slides.append(guide(
         "BUDGET sheet",
         "Now the shopping list. One aisle at a time.",
@@ -6876,6 +6876,7 @@ def pr_slides(pack: dict) -> list:
             {"where": "Special projects", "do": "Jobs that cannot wait", "why": "Still on this Budget sheet, after tax. Inside the ordinary levy. Not the reserve. Not the 10-year plan. A blank line is on the sheet so the meeting can add a job. Zero does not change the levy until they type a rand."},
         ],
         "One line at a time. What it is, what it was, what it will be. If a line says it is not in the levy, do not sneak it back in.",
+        pic="levy",
     ))
     reserve_done = False
     for sec in pack["sections"]:
@@ -6895,11 +6896,11 @@ def pr_slides(pack: dict) -> list:
                     {"where": "Overspent", "do": "Pink, only if it is above zero.", "why": "The hole. It is not added to the levy. Read it, do not type it."},
                 ],
                 "Then the jobs. First the actual year: what was budgeted, what was spent, and over or under. Under that, the yellow plan for the year you are budgeting. The meeting can change those yellow amounts. The closing takes off what was spent, not what was only hoped for.",
-                pic="split",
+                pic="reserve",
             ))
             reserve_grid = (pack.get("grids") or {}).get("reserve") or {}
             if reserve_grid.get("rows"):
-                slides.append({"kind": "grid", "sheet": "RESERVE sheet", "title": "The top of the reserve sheet", "lead": "Same rows as the Excel sheet. You do not need the file open.", **reserve_grid})
+                slides.append({"kind": "grid", "sheet": "RESERVE sheet", "title": "The top of the reserve sheet", "lead": "Same rows as the Excel sheet. You do not need the file open.", "pic": "reserve", **reserve_grid})
         if sec["title"] == "Special projects":
             slides.append(guide(
                 "BUDGET sheet",
@@ -6912,12 +6913,27 @@ def pr_slides(pack: dict) -> list:
                     {"where": "Not this block", "do": "The 10-year plan.", "why": "A job for a later year stays on the RESERVE sheet. Do not add the same job here as well."},
                 ],
                 "Part of the grocery run, not the jar. If it can wait, it belongs on the 10-year plan. Do not pay for the same job twice.",
+                pic="projects",
             ))
         slides.append({
             "kind": "section",
             "title": sec["title"],
             "count": len(sec["lines"]),
             "reserve": is_reserve,
+            "pic": {
+                "Levy income": "levy",
+                "Other income": "other",
+                "Recovery income": "recover",
+                "Municipal charges": "muni",
+                "Expenditure": "spend",
+                "Repairs and maintenance": "repairs",
+                "Personnel": "people",
+                "Tax": "tax",
+                "Special projects": "projects",
+                "On the invoice, not in the levy": "doors",
+                "Other estate": "doors",
+                "Reserve fund budget": "reserve",
+            }.get(sec["title"], ""),
             "say": sec.get("intro") or "",
             "rows": [
                 {
@@ -6950,6 +6966,20 @@ def pr_slides(pack: dict) -> list:
                 "subs": line.get("subs") or [],
                 "where": line.get("where") or "",
                 "say": line.get("say") or "",
+                "pic": {
+                    "Levy income": "levy",
+                    "Other income": "other",
+                    "Recovery income": "recover",
+                    "Municipal charges": "muni",
+                    "Expenditure": "spend",
+                    "Repairs and maintenance": "repairs",
+                    "Personnel": "people",
+                    "Tax": "tax",
+                    "Special projects": "projects",
+                    "On the invoice, not in the levy": "doors",
+                    "Other estate": "doors",
+                    "Reserve fund budget": "reserve",
+                }.get(sec["title"], ""),
             })
     pq_steps = [
         {"where": "Pay now", "do": "White. Leave it.", "why": "What this unit pays today for the ordinary levy. It comes from the current levy on the left, shared by PQ. It is not last year’s cash in the bank."},
@@ -6984,6 +7014,7 @@ def pr_slides(pack: dict) -> list:
             "sheet": "PQ sheet",
             "title": "What each unit pays",
             "lead": "Every unit is on this slide. Scroll if you need to. Nothing here is typed. It follows the yellow rand.",
+            "pic": "doors",
             **pq_grid,
         })
     slides.append({"kind": "close", "say": pack.get("close") or "", "pic": "done"})
@@ -6998,10 +7029,9 @@ def pr_pack_html(pack: dict) -> str:
         logo = "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
     pics = {}
     art = Path(__file__).parent / "pr_art"
-    for name in ("welcome", "pencil", "split", "doors", "host", "done"):
-        pic = art / f"{name}.jpg"
-        if pic.exists():
-            pics[name] = "data:image/jpeg;base64," + base64.b64encode(pic.read_bytes()).decode("ascii")
+    if art.exists():
+        for pic in sorted(art.glob("*.jpg")):
+            pics[pic.stem] = "data:image/jpeg;base64," + base64.b64encode(pic.read_bytes()).decode("ascii")
     payload = json.dumps(pr_slides(pack), ensure_ascii=False)
     pics_json = json.dumps(pics)
     return f"""<!DOCTYPE html>
@@ -7052,7 +7082,8 @@ def pr_pack_html(pack: dict) -> str:
   button.ghost {{ background:transparent; color:#d7ebe3; }}
   .progress {{ height:4px; background:#24302b; }}
   .progress i {{ display:block; height:100%; background:#7eebc8; }}
-  .hero {{ width:100%; height:auto; max-height:230px; object-fit:contain; object-position:center; background:#f7f3ea; border-radius:16px; margin:8px 0 12px; display:block; }}
+  .hero {{ width:100%; height:auto; max-height:210px; object-fit:contain; object-position:center; background:#f7f3ea; border-radius:16px; margin:8px 0 12px; display:block; }}
+  .hero.slim {{ max-height: 140px; margin-bottom: 8px; }}
   .hostbit {{ width:128px; height:78px; object-fit:contain; object-position:center; border-radius:12px; float:right; margin:0 0 8px 12px; background:#f7f3ea; border:3px solid #7eebc8; }}
 </style></head>
 <body>
@@ -7147,10 +7178,10 @@ function sheetTable(rows, reserve, highlight) {{
   wrap.appendChild(table);
   return wrap;
 }}
-function hero(name) {{
+function hero(name, slim) {{
   if (!name || !PICS[name]) return null;
   const img = document.createElement("img");
-  img.className = "hero";
+  img.className = slim ? "hero slim" : "hero";
   img.alt = "";
   img.src = PICS[name];
   return img;
@@ -7220,6 +7251,8 @@ function render() {{
     h.style.fontSize = "32px";
     slide.appendChild(h);
     if (s.lead) slide.appendChild(node("p", "sub", s.lead));
+    const gpic = hero(s.pic, true);
+    if (gpic) slide.appendChild(gpic);
     slide.appendChild(gridTable(s));
   }} else if (s.kind === "read") {{
     slide.appendChild(node("h1", "", "How to read a line"));
@@ -7273,6 +7306,8 @@ function render() {{
     slide.appendChild(say);
   }} else if (s.kind === "shifts") {{
     slide.appendChild(node("h1", "", "The plot twists"));
+    const spic = hero(s.pic, true);
+    if (spic) slide.appendChild(spic);
     slide.appendChild(node("p", "sub", "A jump usually has a saving standing next to it. Read them as a pair, or the story is only half true."));
     (s.items || []).forEach(function(it) {{
       const box = node("div", "num");
@@ -7297,6 +7332,8 @@ function render() {{
     }});
   }} else if (s.kind === "section") {{
     slide.appendChild(node("h1", "", s.title));
+    const spic = hero(s.pic);
+    if (spic) slide.appendChild(spic);
     if (s.say) {{
       const say = node("div", "explain");
       say.appendChild(node("b", "", "In one breath"));
@@ -7315,6 +7352,8 @@ function render() {{
     slide.appendChild(say);
   }} else {{
     slide.appendChild(node("h1", "line", s.name));
+    const lpic = hero(s.pic, true);
+    if (lpic) slide.appendChild(lpic);
     slide.appendChild(node("div", "banner line " + (s.tone || ""), s.headline || ""));
     const say = node("div", "say");
     hostBit(say);
