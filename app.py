@@ -4032,16 +4032,24 @@ def generate_excel(state: dict) -> BytesIO:
             ws["B5"].font = Font(name="Calibri", bold=True, size=14, color=NAVY)
             ws["B5"].alignment = Alignment(horizontal="center", vertical="center")
             pct = ws["F5"]
-            pct.value = '=IF(PayNow=0,IF(OrdinaryActual=0,"",(F11-OrdinaryActual)/OrdinaryActual),(F11-PayNow)/PayNow)'
+            if reserve_inside_levy(state):
+                pct.value = '=IF(PayNow=0,IF(OrdinaryActual=0,"",(F11-MIN(RESERVE!C7,MAX(0,F11-(F8-RESERVE!C7)))-OrdinaryActual)/OrdinaryActual),(F11-MIN(RESERVE!C7,MAX(0,F11-(F8-RESERVE!C7)))-PayNow)/PayNow)'
+            else:
+                pct.value = '=IF(PayNow=0,IF(OrdinaryActual=0,"",(F11-OrdinaryActual)/OrdinaryActual),(F11-PayNow)/PayNow)'
             pct.number_format = "0.0%"
             pct.font = Font(name="Calibri", bold=True, size=18, color=NAVY)
             pct.border = THIN
             pct.alignment = Alignment(horizontal="center", vertical="center")
-            ws.merge_cells("G5:H5")
-            ws["G5"] = "Ordinary levy only. Not the reserve. The reserve % is on the Reserve sheet. The two are not added together. The % follows the rand. It does not change the levy."
-            ws["G5"].font = Font(name="Calibri", italic=True, size=9, color=NAVY)
-            ws["G5"].alignment = Alignment(vertical="center", wrap_text=True)
-            ws.row_dimensions[5].height = 24
+            ws["G5"] = "Reserve increase"
+            ws["G5"].font = Font(name="Calibri", bold=True, size=12, color=NAVY)
+            ws["G5"].alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            res_pct_cell = ws["H5"]
+            res_pct_cell.value = '=IF(RESERVE!C6=0,"",(RESERVE!C7-RESERVE!C6)/RESERVE!C6)'
+            res_pct_cell.number_format = "0.0%"
+            res_pct_cell.font = Font(name="Calibri", bold=True, size=18, color=NAVY)
+            res_pct_cell.border = THIN
+            res_pct_cell.alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[5].height = 32
             outline(5, 5)
         outline(7, 12)
         for rr in (8, 9, 11, 12):
@@ -7342,7 +7350,11 @@ def main():
     approved = approved_ordinary(st.session_state)
     new_m = approved / 12
     shown_now = current_m if current_m > 0.5 else ((actual_year / 12) if actual_year > 0.5 else 0.0)
-    levy_pct = 0.0 if shown_now == 0 else (new_m / shown_now) * 100 - 100
+    _reserve_now = reserve_contribution(st.session_state)
+    _reserve_in_levy = _reserve_now if reserve_inside_levy(st.session_state) else 0.0
+    ordinary_only = max(0.0, approved - _reserve_in_levy)
+    ordinary_only_m = ordinary_only / 12
+    levy_pct = 0.0 if shown_now == 0 else (ordinary_only_m / shown_now) * 100 - 100
 
     if actual_year > 0 and ord_amt > 0 and 8 <= (ord_amt / actual_year) <= 15:
         st.error(
@@ -7355,7 +7367,7 @@ def main():
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Ordinary levy now (monthly)", money(shown_now))
-    m2.metric("Ordinary levy next year (monthly)", money(new_m), delta=f"{levy_pct:+.1f}%")
+    m2.metric("Ordinary levy next year (monthly)", money(ordinary_only_m), delta=f"{levy_pct:+.1f}%")
     m3.metric("Approved ordinary levy", money(approved))
     _last_reserve = 0.0
     for _rr in s.get("levy") or []:
@@ -7368,7 +7380,7 @@ def main():
         money(_reserve_now),
         delta=None if _reserve_pct is None else f"{_reserve_pct:+.1f}%",
     )
-    st.caption("The ordinary levy % and the reserve % are separate. They are not added together. The PQ sheet does not show either %.")
+    st.caption("The ordinary levy % and the reserve % are side by side at the top of the Budget sheet. They are not added together. Neither % is on the PQ sheet.")
     xanadu_left = 0.0
     for r in (s.get("expenditure") or []) + (s.get("hoa_expense") or []):
         d = (r.get("desc") or "").lower()
@@ -7608,7 +7620,7 @@ On each cost tab you have Actual, % Increase, Budgeted yearly, Monthly, and Note
 - The Excel sheet shows rands. Yellow cells are Budgeted yearly.
 - Some complexes also want the %. On **Download**, tick **Include the % column**, then click **Build Excel file**. The % is worked out from Actual and Budgeted yearly. Change the yellow rand and the % changes. Do not type on the %. Typing 10% on the sheet does not change the rand, so the meeting cannot underbudget.
 - Leave the tick off when the complex only wants rands.
-- On **Download**, **Show the ordinary levy increase %** puts that % above the meeting block on the **Budget** sheet only. It is not on the PQ sheet. The reserve % is on the **Reserve** sheet. The two are not added together. Tick it when the increase is small. Leave it off when the increase is high. The % follows the agreed rand. It does not change the rand.
+- On **Download**, **Show the ordinary levy increase %** puts the ordinary levy % and the reserve % side by side at the top of the **Budget** sheet. They are not added together. Neither % is on the PQ sheet. The reserve % is also on the **Reserve** sheet. Tick it when the increase is small. Leave it off when the increase is high. The % follows the rand. It does not change the rand.
 - If Actual is 0, type the Budgeted yearly. A % cannot make a rand from nothing.
 - **Monthly** is yearly ÷ 12. You cannot type it.
 - **Notes** go to the Comments column on the Excel sheet.
@@ -7830,7 +7842,7 @@ The names do not have to be identical. Sand beds, tree felling, windows, stairca
 ### 19. The meeting
 You prepare the budget. The trustees decide in the meeting.
 
-**Download Excel** on the Download tab. Tick **Include the % column** only when this complex wants a % on each line. Tick **Show the ordinary levy increase %** only when the increase is small enough to show the PRs. Leave it off when the increase is high. That % is on the Budget sheet only. It is not on the PQ sheet. The reserve % is on the Reserve sheet. They are not added together. Tick **Actuals are estimates** when the Actual column is not a full 12 months. The notice sits in a large box to the right of the logo. Then click **Build Excel file**. **BUDGET** is the levy. **RESERVE** is the reserve fund. **PQ** is the invoice. **EACH UNIT** is what each owner pays. **10 YMP** is the plan.
+**Download Excel** on the Download tab. Tick **Include the % column** only when this complex wants a % on each line. Tick **Show the ordinary levy increase %** only when the increase is small enough to show the PRs. Leave it off when the increase is high. That tick puts the ordinary levy % and the reserve % side by side at the top of the Budget sheet. They are not added together. Neither % is on the PQ sheet. The reserve % is also on the Reserve sheet. Tick **Actuals are estimates** when the Actual column is not a full 12 months. The notice sits in a large box to the right of the logo. Then click **Build Excel file**. **BUDGET** is the levy. **RESERVE** is the reserve fund. **PQ** is the invoice. **EACH UNIT** is what each owner pays. **10 YMP** is the plan.
 
 The % on the sheet follows the yellow rand. It does not drive the rand. The meeting still agrees a rand on **Agreed increase**, not a %.
 
@@ -8856,7 +8868,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         st.checkbox(
             "Show the ordinary levy increase %",
             key="show_levy_pct",
-            help="Puts the ordinary levy % at the top of the Budget sheet only. It is not on the PQ sheet. The reserve % is on the Reserve sheet. The two are not added together. It follows the agreed rand. It does not change any amount.",
+            help="Puts the ordinary levy % and the reserve % side by side at the top of the Budget sheet. They are not added together. Neither % is on the PQ sheet. The reserve % is also on the Reserve sheet.",
         )
         st.checkbox(
             "Actuals are estimates — show the notice next to the logo",
