@@ -7052,8 +7052,8 @@ def pr_pack_html(pack: dict) -> str:
   button.ghost {{ background:transparent; color:#d7ebe3; }}
   .progress {{ height:4px; background:#24302b; }}
   .progress i {{ display:block; height:100%; background:#7eebc8; }}
-  .hero {{ width:100%; max-height:200px; object-fit:cover; object-position:center 28%; border-radius:16px; margin:8px 0 12px; }}
-  .hostbit {{ width:58px; height:58px; border-radius:50%; object-fit:cover; float:right; margin:0 0 8px 12px; border:3px solid #7eebc8; }}
+  .hero {{ width:100%; height:auto; max-height:230px; object-fit:contain; object-position:center; background:#f7f3ea; border-radius:16px; margin:8px 0 12px; display:block; }}
+  .hostbit {{ width:128px; height:78px; object-fit:contain; object-position:center; border-radius:12px; float:right; margin:0 0 8px 12px; background:#f7f3ea; border:3px solid #7eebc8; }}
 </style></head>
 <body>
 <div class="deck">
