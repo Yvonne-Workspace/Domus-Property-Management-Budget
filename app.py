@@ -1058,12 +1058,6 @@ def apply_levy_lines(state: dict) -> None:
             r["yearly"] = reserve_contribution(state)
             a = float(r.get("actual") or 0)
             r["pct"] = 0.0 if a == 0 else (float(r["yearly"]) / a) * 100 - 100
-        if f in ("boathouse", "boatport"):
-            rate = ordinary_change_rate(state)
-            a = float(r.get("actual") or 0)
-            if a > 0.5:
-                r["yearly"] = a * (1 + rate)
-            r["pct"] = rate * 100
     charged = approved_ordinary(state)
     if state.get("auto_csos", True):
         csos_y = scheme_csos_yearly(state, charged)
@@ -1287,8 +1281,10 @@ def family(desc: str) -> str | None:
         return "boathouse"
     if "boatport" in d:
         return "boatport"
-    if d in ("levies", "levy") or "ordinary" in d or re.search(r"^levies?\b", d):
+    if d in ("levies", "levy", "levy income", "admin levy", "administrative levy") or "ordinary" in d or re.fullmatch(r"levies?( income| received)?", d):
         return "ordinary"
+    if re.search(r"\blev(y|ies)\b", d):
+        return "other_levy"
     if "electricity" in d and "recover" in d and "commun" in d:
         return "elec_comm"
     if "electricity" in d and "recover" in d:
@@ -1333,7 +1329,7 @@ def family(desc: str) -> str | None:
 def section_for(desc: str) -> str:
     f = family(desc)
     d = norm(desc)
-    if f in ("ordinary", "reserve", "csos_inc", "boathouse", "boatport", "ins_bill", "special_levy"):
+    if f in ("ordinary", "reserve", "csos_inc", "boathouse", "boatport", "ins_bill", "special_levy", "other_levy"):
         return "levy"
     if f in ("hoa_levy_inc", "hoa_csos_inc"):
         return "hoa_income"
@@ -3603,6 +3599,7 @@ def generate_excel(state: dict) -> BytesIO:
                 inp(ws.cell(r, 6), float(reserve_contribution(state) or y or 0), MONEY)
             elif fam in ("boathouse", "boatport"):
                 levy_rows[fam] = r
+                inp(ws.cell(r, 6), abs(y), MONEY)
             elif linked_csos:
                 fml(ws.cell(r, 6), f"F{levy_rows['csos']}")
             elif rec and not recovery_as_income:
@@ -4053,12 +4050,6 @@ def generate_excel(state: dict) -> BytesIO:
     else:
         outline(7, 12)
     wb.defined_names.add(DefinedName(name="ReserveActual", attr_text="RESERVE!$C$7"))
-    for fam in ("boathouse", "boatport"):
-        row = levy_rows.get(fam)
-        if not row:
-            continue
-        fml(ws.cell(row, 6), f"IF(PayNow=0,IF(OrdinaryActual=0,0,D{row}*F11/OrdinaryActual),D{row}*F11/PayNow)")
-        fml(ws.cell(row, 7), f"F{row}/12")
     ws.column_dimensions["E"].hidden = not bool(state.get("show_pct"))
     if state.get("show_pct"):
         ws.column_dimensions["E"].width = 12
@@ -7896,7 +7887,7 @@ If **Added into the ordinary levy** is chosen, the sheet also shows **Ordinary l
 
 If the meeting agrees less than the costs need, these rows use the lower rand. The pink row under **Total Annual Levy for the Complex** is the hole for the whole complex. Above zero means costs remain higher. It is not added again into the totals.
 
-Boathouse and boatport stay on the budget, under Levy Income. They move with the agreed levy, in the same proportion as last year. They are not on the PQ.
+Boathouse, boatport and any other levy (not the ordinary levy) stay under Levy Income. Type the % on that line. It does not have to match the ordinary levy. They are not on the PQ.
 
 ### 18. 10-year plan and the projects
 Do these steps in this order.
@@ -8070,7 +8061,7 @@ Yellow is the only place they type. White cells follow. A pink cell is a result 
             "On a special levy, use Goes to. Reserve fund sends that money into the reserve. "
             "Municipal sends it to the city bill, so the ordinary levy does not also charge that rand. "
             "A project does the same. An expense takes it off that cost. "
-            "Boathouse and boatport use the same % as the ordinary levy. Do not type their Budgeted yearly. Save puts it back. "
+            "Boathouse, boatport and any other levy (not Ordinary Levies) have their own %. Type the % and Save. Budgeted yearly follows that %. "
             "Any other levy can lower the ordinary levy: tick that box when the money helps pay repairs. "
             "Add a row, then Save.",
             income=True,
