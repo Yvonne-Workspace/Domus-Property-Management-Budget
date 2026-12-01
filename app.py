@@ -960,18 +960,37 @@ def reserve_project_spend(state: dict) -> float:
     return total
 
 
-def is_reserve_interest(desc: str) -> bool:
-    """Bank or investment interest that belongs to the reserve. Not interest on arrears."""
+def interest_role(desc: str) -> str:
+    """main, reserve, other, or blank. Blank is not bank interest."""
     d = (desc or "").lower()
     if "arrear" in d:
-        return False
-    if family(desc) == "invest":
-        return True
-    return "interest" in d or "investment" in d or "marketlink" in d
+        return ""
+    if not re.search(r"interest|investment|market\s*link", d):
+        return ""
+    if "reserve" in d:
+        return "reserve"
+    if re.search(r"\bmain\b", d):
+        return "main"
+    if re.search(r"\b(admin(?:istrative)?|operating|current)\s+account\b", d):
+        return "main"
+    return "other"
+
+
+def is_reserve_interest(desc: str) -> bool:
+    """True for reserve-bank interest. A line named as the main account is not."""
+    return interest_role(desc) in ("reserve", "other")
 
 
 def reserve_interest_lines(state: dict) -> list:
-    return [r for r in (state.get("sections") or {}).get("other") or [] if is_reserve_interest(r.get("desc") or "")]
+    """Interest added to the reserve. If one line is the reserve account, only that line is used."""
+    rows = [
+        r for r in (state.get("sections") or {}).get("other") or []
+        if interest_role(r.get("desc") or "")
+    ]
+    named = [r for r in rows if interest_role(r.get("desc") or "") == "reserve"]
+    if named:
+        return named
+    return [r for r in rows if interest_role(r.get("desc") or "") != "main"]
 
 
 def reserve_interest(state: dict, field: str) -> float:
@@ -3489,6 +3508,7 @@ def generate_excel(state: dict) -> BytesIO:
     reserve_from_rows = []
     muni_from_rows = []
     interest_rows = []
+    reserve_interest_names = {norm(r.get("desc") or "") for r in reserve_interest_lines(state)}
     reserve_mark_rows = []
     write_bucket = {"name": None}
 
@@ -3544,7 +3564,7 @@ def generate_excel(state: dict) -> BytesIO:
                 levy_rows["csos"] = r
             if fam == "reserve":
                 levy_rows["reserve"] = r
-            if track_interest and is_reserve_interest(desc):
+            if track_interest and norm(desc) in reserve_interest_names:
                 interest_rows.append(r)
             if fam == "ins_bill" or re.search(r"insurance recovered|levy\s*[-–]\s*insurance", desc, re.I):
                 levy_rows["insurance"] = r
@@ -4590,7 +4610,7 @@ def generate_excel(state: dict) -> BytesIO:
     else:
         fml(res["C12"], "0")
         fml(res["D12"], "0")
-    res["E12"] = "Bank and investment interest from Other Income. Added here. Not interest on arrears. Not inside the opening. Leave Lowers the levy off."
+    res["E12"] = "Interest on the reserve account only. A line named Main account is not added. Not interest on arrears. Not inside the opening."
     sr = 13
     special_rows = []
     for src_row, src_desc in reserve_from_rows:
@@ -7724,7 +7744,7 @@ On **Income → Other Income** each line has **Lower the levies**.
 - Tick a line only if **this** complex uses that money to pay the running costs. Rental is the usual one.
 - Nothing is ticked for you. Complexes are not the same.
 - Unticked income stays on the sheet and does **not** change the levy.
-- Do **not** tick bank interest or investment income to lower the levy. That interest is added on the **Reserve fund** tab and on the reserve sheet. Ticking it would use it twice. It still counts for the tax estimate.
+- Do **not** tick interest to lower the levy. Name the reserve bank **Interest received — Reserve account**. Name the everyday bank **Interest received — Main account**. Only the reserve account is added on the Reserve fund tab. The main account stays on Other Income. Interest on arrears is not either of these.
 - Do **not** tick interest on arrears or penalties unless you are sure that money will come in. You cannot count on owners paying late.
 - Save. The caption under the table shows how much is coming off the levy.
 
@@ -8407,6 +8427,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         st.markdown("**Interest received**")
         st.caption(
             "Bank and investment interest only. Not interest on arrears. "
+            "Name the reserve bank Interest received — Reserve account. Name the other bank Interest received — Main account. "
+            "Only the reserve account is added here. The main account stays on Other Income. "
             "Type what was earned in the actual year, and what you expect in the budget year. "
             "This is the same line as Other Income, so the tax still sees it. "
             "It is added on the reserve sheet. It is not inside the opening balance. Leave Lower the levies off."
