@@ -3444,7 +3444,7 @@ def generate_excel(state: dict) -> BytesIO:
     ws["H10"] = (
         "No increase. Leave this at 0. What owners will pay stays on what they pay now. The PQ does not change."
         if _mode == "hold" else
-        "This follows the costs. Leave it to keep the true increase. Type 0 if the levy must stay the same. Type another rand only when the meeting agrees a different increase."
+        "This follows the costs. It is the change from last year’s ordinary levy, not from the monthly levy. Leave it to keep the true increase. Type 0 to charge the same as last year."
     )
     ws["H12"] = "Above zero means costs remain higher"
     for rr, bold, color in ((8, True, NAVY), (9, True, NAVY), (10, False, NAVY), (12, False, "9C0006")):
@@ -3453,7 +3453,11 @@ def generate_excel(state: dict) -> BytesIO:
     _pay_base = float(state.get("current_monthly_levy") or 0) * 12.0
     if _pay_base < 0.5:
         _pay_base = _ord_actual
-    if _pay_base > 0.5:
+    if _mode == "hold" and _ord_actual > 0.5:
+        _seed_increase = _pay_base - _ord_actual
+    elif _ord_actual > 0.5:
+        _seed_increase = _approved_year - _ord_actual
+    elif _pay_base > 0.5:
         _seed_increase = _approved_year - _pay_base
     else:
         _seed_increase = _approved_year
@@ -4014,7 +4018,7 @@ def generate_excel(state: dict) -> BytesIO:
         wb.defined_names.add(DefinedName(name="OrdinaryActual", attr_text=f"BUDGET!$D${ord_row}"))
         fml(ws.cell(8, 6), f"F{ord_check}")
         fml(ws.cell(8, 7), "F8/12")
-        fml(ws.cell(9, 6), "IF(PayNow=0,IF(OrdinaryActual=0,F8,F8-OrdinaryActual),F8-PayNow)")
+        fml(ws.cell(9, 6), "IF(OrdinaryActual=0,F8,F8-OrdinaryActual)")
         fml(ws.cell(9, 7), "F9/12")
         agreed = ws.cell(10, 6)
         if _mode in ("hold", "pct", "amount") and _approved_year > 0.5 and not (
@@ -4034,7 +4038,7 @@ def generate_excel(state: dict) -> BytesIO:
         month.font = Font(name="Calibri", size=11)
         month.number_format = MONEY
         month.alignment = Alignment(horizontal="center", vertical="center")
-        fml(ws.cell(11, 6), "IF(PayNow=0,IF(OrdinaryActual=0,F10,OrdinaryActual+F10),PayNow+F10)")
+        fml(ws.cell(11, 6), "IF(OrdinaryActual=0,F10,OrdinaryActual+F10)")
         fml(ws.cell(11, 7), "F11/12", "C6EFCE")
         fml(ws.cell(12, 6), "F8-F11", RED)
         fml(ws.cell(12, 7), "F12/12", RED)
@@ -4050,9 +4054,9 @@ def generate_excel(state: dict) -> BytesIO:
             ws["B5"].alignment = Alignment(horizontal="center", vertical="center")
             pct = ws["F5"]
             if reserve_inside_levy(state):
-                pct.value = '=IF(PayNow=0,IF(OrdinaryActual=0,"",(F11-MIN(RESERVE!C8,MAX(0,F11-(F8-RESERVE!C8)))-OrdinaryActual)/OrdinaryActual),(F11-MIN(RESERVE!C8,MAX(0,F11-(F8-RESERVE!C8)))-PayNow)/PayNow)'
+                pct.value = '=IF(OrdinaryActual=0,"",(F11-MIN(RESERVE!C8,MAX(0,F11-(F8-RESERVE!C8)))-OrdinaryActual)/OrdinaryActual)'
             else:
-                pct.value = '=IF(PayNow=0,IF(OrdinaryActual=0,"",(F11-OrdinaryActual)/OrdinaryActual),(F11-PayNow)/PayNow)'
+                pct.value = '=IF(OrdinaryActual=0,"",(F11-OrdinaryActual)/OrdinaryActual)'
             pct.number_format = "0.0%"
             pct.font = Font(name="Calibri", bold=True, size=18, color=NAVY)
             pct.border = THIN
@@ -5257,6 +5261,15 @@ def _read_meeting_from_sheet(wb, data: dict) -> None:
                 data["levy_approve_mode"] = "amount"
                 data["levy_approved_amount"] = actual + float(year_v) if actual > 0.5 else float(year_v)
             continue
+        if label.startswith("Approved") and "%" in label:
+            got = ws.cell(r, 5).value
+            if isinstance(got, (int, float)):
+                pct = float(got)
+                if abs(pct) <= 1:
+                    pct *= 100.0
+                data["levy_approve_mode"] = "pct"
+                data["levy_approved_pct"] = pct
+            continue
         if label.strip().lower() in ("levy increase", "ordinary levy increase"):
             data["show_levy_pct"] = True
             continue
@@ -6358,7 +6371,7 @@ def _pr_grids(state: dict, approved: float, current_m: float) -> dict:
             last_r = float(r.get("actual") or 0)
     levy_rows = [
         ["Required Annual Levy", costs, False, "White. Leave it. This is what the bills add up to."],
-        ["Required Increase in Levies", increase, False, "White. Leave it. How much more than what owners pay now."],
+        ["Required Increase in Levies", increase, False, "White. Leave it. How much more than last year’s ordinary levy."],
         ["Agreed increase — type the rand", agreed_increase, True, "Yellow. Leave it, or type 0 if the levy must stay the same."],
         ["Total Annual Levy for the Complex", agreed_levy, False, "White. What they pay now, plus the yellow rand."],
         ["Above zero means costs remain higher", short, False, "Pink if it is above zero. The bills have not gone down."],
@@ -7942,8 +7955,8 @@ The % on the sheet follows the yellow rand. It does not drive the rand. The meet
 The meeting block is at the top of **BUDGET**.
 
 - **Required Annual Levy** is locked. It is what the bills add up to.
-- **Required Increase in Levies** is the rand the costs need above what owners pay now. The % is not on the sheet unless you ticked **Show the levy increase % at the top**. If the costs need 5.5% more, that tick shows 5.5%. There is no second %.
-- **Agreed increase** is yellow. Leave it to keep that increase. Type **0** when the levy must stay the same. **Total Annual Levy for the Complex** then equals what they pay now, and the PQ does not change.
+- **Required Increase in Levies** is the rand the costs need above last year’s ordinary levy. It is not compared with the current monthly levy. The % is not on the sheet unless you ticked **Show the levy increase % at the top**. If the costs need 5.5% more than last year, that tick shows 5.5%. There is no second %.
+- **Agreed increase** is yellow. Leave it to keep that increase. Type **0** to charge the same as last year’s ordinary levy. That is not a decrease.
 - **Total Annual Levy for the Complex** and the pink line under it calculate. The note says **Above zero means costs remain higher**. It is not added again.
 - **Agreed reserve** is yellow, on the **RESERVE** sheet. Type the reserve contribution in rands. It is not on the normal budget and not a line under Levy Income. Changing it does not change the ordinary levy, unless you chose **Added into the ordinary levy**. Then that rand is inside the one levy, and the PQ still shows the two parts.
 
@@ -7961,7 +7974,7 @@ Do not use **Erase everything** unless you mean to wipe the screen. Download fir
 ### 21. Notes for the PR
 It goes in the same order as the workbook. The sheet itself is on the slides, so Excel does not have to be open.
 
-1. **BUDGET sheet.** Start at the top. Yellow is the only place the meeting types. **Required Annual Levy** is the bills added up. **Agreed increase** is the rand they accept. Type **0** if the levy must stay what owners pay now. The PQ then stays the same. The pink row is the gap. **Above zero means costs remain higher.** It is not added again. Then go down the sheet, one block at a time: levy income, other income, recoveries, the city bill, expenditure, repairs, personnel, tax, then special projects. Say what the line is, what it was, and what it will be. A line that says it is not in the levy is not added again.
+1. **BUDGET sheet.** Start at the top. Yellow is the only place the meeting types. **Required Annual Levy** is the bills added up. **Agreed increase** is the rand they accept, measured from last year’s ordinary levy. Type **0** to charge the same as last year. The pink row is the gap. **Above zero means costs remain higher.** It is not added again. Then go down the sheet, one block at a time: levy income, other income, recoveries, the city bill, expenditure, repairs, personnel, tax, then special projects. Say what the line is, what it was, and what it will be. A line that says it is not in the levy is not added again.
 2. **Special projects** are on that same Budget sheet, after tax. These jobs cannot wait. They are inside the ordinary levy. They are not the reserve and not the 10-year plan. A blank line is there so the meeting can add a job. The yellow name and the yellow rand are where they type. Zero does not change the levy.
 3. **RESERVE sheet.** This is separate from the normal budget. The yellow **Agreed reserve** is at the top of this sheet. Under that, the actual year shows what was budgeted and what was spent. The budget year is underneath, not beside it, so the sheet prints. Those amounts are yellow. The meeting can change them. The closing balance subtracts **what was spent**, not what was only budgeted. Bank charges stay on Expenditure.
 4. **PQ sheet.** Go across one unit, then the next. **Ordinary Levy** is on the left: **Pay now**, **Levy change**, and **Will pay this year**. **Reserve Fund** is the next block, the same three columns. A fixed charge such as insurance or electricity gets the same three columns. **Total increase** is only the change: levy, CSOS, reserve, and those fixed charges. It is not added again into the **Total**. The **Total** on the right is the bill: levy, reserve, CSOS and any fixed charge. CSOS is 2% of (that unit’s levy minus R500), never more than R40. If the reserve is inside the levy, **Will pay this year** under Ordinary Levy is the running-cost part, and the levy column on the right is the one amount owners pay.
