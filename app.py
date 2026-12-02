@@ -3270,6 +3270,257 @@ def lock_sheet(sheet) -> None:
     sheet.protection.selectUnlockedCells = False
 
 
+def stamp_calculated_values(bio: BytesIO) -> BytesIO:
+    """Put the worked-out amounts into the file so the totals are visible before Excel recalculates."""
+    bio.seek(0)
+    wb = load_workbook(bio, data_only=False)
+    names = {}
+    for dn in wb.defined_names.values():
+        text = str(dn.attr_text or "")
+        if text and "!" in text:
+            names[dn.name.upper()] = text
+    memo = {}
+    visiting = set()
+
+    def num(v):
+        if isinstance(v, bool):
+            return 1.0 if v else 0.0
+        if isinstance(v, (int, float)):
+            return float(v)
+        if isinstance(v, str):
+            try:
+                return float(v.replace(",", "").replace(" ", ""))
+            except ValueError:
+                return 0.0
+        return 0.0
+
+    def split_ref(sheet, token):
+        token = token.replace("$", "")
+        if "!" in token:
+            sheet_name, coord = token.split("!", 1)
+            sheet_name = sheet_name.strip("'").replace("''", "'")
+        else:
+            sheet_name, coord = sheet, token
+        return sheet_name, coord.upper()
+
+    def cell_value(sheet, coord):
+        key = (sheet, coord)
+        if key in memo:
+            return memo[key]
+        if key in visiting or sheet not in wb.sheetnames:
+            return 0.0
+        visiting.add(key)
+        cell = wb[sheet][coord]
+        raw = cell.value
+        if isinstance(raw, str) and raw.startswith("="):
+            result = eval_expr(sheet, raw[1:])
+        elif isinstance(raw, (int, float)):
+            result = float(raw)
+        else:
+            result = 0.0 if raw in (None, "") else raw
+        visiting.discard(key)
+        memo[key] = result
+        return result
+
+    def expand_range(sheet, a, b):
+        from openpyxl.utils import coordinate_to_tuple, get_column_letter
+        r1, c1 = coordinate_to_tuple(a)
+        r2, c2 = coordinate_to_tuple(b)
+        out = []
+        for rr in range(min(r1, r2), max(r1, r2) + 1):
+            for cc in range(min(c1, c2), max(c1, c2) + 1):
+                out.append(cell_value(sheet, f"{get_column_letter(cc)}{rr}"))
+        return out
+
+    tok_re = re.compile(
+        r"\s+|'(?:[^']|'')+'![A-Z$0-9:]+|[A-Za-z_][A-Za-z0-9_.]*![A-Z$0-9:]+|"
+        r"\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?|"
+        r"[A-Za-z_][A-Za-z0-9_.]*|\"(?:[^\"]|\"\")*\"|<=|>=|<>|[=<>+\-*/(),]|\d+(?:\.\d+)?"
+    )
+
+    def eval_expr(sheet, expr):
+        toks = [t for t in tok_re.findall(expr) if not t.isspace()]
+        pos = {"i": 0}
+
+        def peek():
+            return toks[pos["i"]] if pos["i"] < len(toks) else None
+
+        def pop():
+            t = peek()
+            pos["i"] += 1
+            return t
+
+        def parse_cmp():
+            left = parse_sum()
+            while peek() in ("=", "<", ">", "<=", ">=", "<>"):
+                op = pop()
+                right = parse_sum()
+                a, b = num(left), num(right)
+                left = {
+                    "=": a == b, "<": a < b, ">": a > b,
+                    "<=": a <= b, ">=": a >= b, "<>": a != b,
+                }[op]
+            return left
+
+        def parse_sum():
+            left = parse_prod()
+            while peek() in ("+", "-"):
+                op = pop()
+                right = num(parse_prod())
+                left = num(left) + right if op == "+" else num(left) - right
+            return left
+
+        def parse_prod():
+            left = parse_unary()
+            while peek() in ("*", "/"):
+                op = pop()
+                right = num(parse_unary())
+                left = num(left) * right if op == "*" else (num(left) / right if right else 0.0)
+            return left
+
+        def parse_unary():
+            if peek() == "-":
+                pop()
+                return -num(parse_unary())
+            if peek() == "+":
+                pop()
+                return num(parse_unary())
+            return parse_primary()
+
+        def parse_primary():
+            t = pop()
+            if t is None:
+                return 0.0
+            if t.startswith('"'):
+                return t[1:-1].replace('""', '"')
+            if re.fullmatch(r"\d+(?:\.\d+)?", t):
+                return float(t)
+            if t == "(":
+                inner = parse_cmp()
+                if peek() == ")":
+                    pop()
+                return inner
+            if t.upper() in names and peek() != "(":
+                sh, coord = split_ref(sheet, names[t.upper()])
+                if ":" in coord:
+                    a, b = coord.split(":")
+                    vals = expand_range(sh, a, b)
+                    return sum(num(v) for v in vals)
+                return cell_value(sh, coord)
+            if peek() == "(":
+                pop()
+                args = []
+                if peek() != ")":
+                    while True:
+                        args.append(parse_cmp())
+                        if peek() == ",":
+                            pop()
+                            continue
+                        break
+                if peek() == ")":
+                    pop()
+                fn = t.upper()
+                if fn == "SUM":
+                    total = 0.0
+                    for arg in args:
+                        if isinstance(arg, list):
+                            total += sum(num(v) for v in arg)
+                        else:
+                            total += num(arg)
+                    return total
+                if fn == "N":
+                    return num(args[0] if args else 0)
+                if fn in ("MAX", "MIN"):
+                    flat = []
+                    for arg in args:
+                        if isinstance(arg, list):
+                            flat.extend(num(v) for v in arg)
+                        else:
+                            flat.append(num(arg))
+                    if not flat:
+                        return 0.0
+                    return max(flat) if fn == "MAX" else min(flat)
+                if fn == "IF":
+                    cond = args[0] if args else 0
+                    yes = args[1] if len(args) > 1 else 0
+                    no = args[2] if len(args) > 2 else 0
+                    return yes if num(cond) != 0 and cond is not False else no
+                return 0.0
+            if "!" in t or re.fullmatch(r"\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?", t):
+                sh, coord = split_ref(sheet, t)
+                if ":" in coord:
+                    a, b = coord.split(":")
+                    return expand_range(sh, a, b)
+                return cell_value(sh, coord)
+            return 0.0
+
+        try:
+            return parse_cmp()
+        except Exception:
+            return 0.0
+
+    cached = {}
+    for sheet in wb.sheetnames:
+        ws = wb[sheet]
+        for row in ws.iter_rows():
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    try:
+                        cached[(sheet, cell.coordinate)] = cell_value(sheet, cell.coordinate)
+                    except Exception:
+                        pass
+
+    bio.seek(0)
+    src = zipfile.ZipFile(bio)
+    rels = src.read("xl/_rels/workbook.xml.rels").decode("utf-8")
+    book = src.read("xl/workbook.xml").decode("utf-8")
+    rid_to_target = dict(re.findall(r'Id="(rId\d+)"[^>]*Target="([^"]+)"', rels))
+    if not rid_to_target:
+        rid_to_target = dict(re.findall(r'Target="([^"]+)"[^>]*Id="(rId\d+)"', rels))
+        rid_to_target = {rid: target for target, rid in rid_to_target.items()}
+    name_to_file = {}
+    for sheet_name, rid in re.findall(r'<sheet[^>]*name="([^"]+)"[^>]*r:id="(rId\d+)"', book):
+        target = rid_to_target.get(rid, "").lstrip("/")
+        if target.startswith("xl/"):
+            name_to_file[sheet_name] = target
+        elif target:
+            name_to_file[sheet_name] = "xl/" + target
+    out = BytesIO()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            sheet_name = next((n for n, path in name_to_file.items() if path == item.filename), None)
+            if sheet_name:
+                text = data.decode("utf-8")
+
+                def repl(match, sheet_name=sheet_name):
+                    addr = match.group(2)
+                    value = cached.get((sheet_name, addr))
+                    if value is None or isinstance(value, list):
+                        return f"{match.group(1)}{match.group(4)}</c>"
+                    if isinstance(value, str):
+                        if value == "":
+                            return match.group(0)
+                        safe = html.escape(value, quote=False)
+                        return f'{match.group(1)}{match.group(4)}<v>{safe}</v></c>'
+                    shown = f"{float(value):.10f}".rstrip("0").rstrip(".")
+                    if shown in ("", "-0"):
+                        shown = "0"
+                    return f'{match.group(1)}{match.group(4)}<v>{shown}</v></c>'
+
+                text = re.sub(
+                    r'(<c r="([A-Z]+[0-9]+)"([^>/]*)>)(<f(?:\s[^>]*)?>.*?</f>)(?:<v[^>]*>.*?</v>)?(</c>)',
+                    repl,
+                    text,
+                    flags=re.S,
+                )
+                data = text.encode("utf-8")
+            dst.writestr(item, data)
+    src.close()
+    out.seek(0)
+    return out
+
+
 def _fix_logo_links(bio: BytesIO) -> BytesIO:
     """Excel hides a picture when the link inside the file is an absolute path."""
     raw = bio.getvalue()
@@ -4901,7 +5152,7 @@ def generate_excel(state: dict) -> BytesIO:
     bio = BytesIO()
     wb.save(bio)
     bio.seek(0)
-    return _fix_logo_links(bio)
+    return stamp_calculated_values(_fix_logo_links(bio))
 
 
 RESTORE_BARS = [
