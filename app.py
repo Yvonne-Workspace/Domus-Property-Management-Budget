@@ -5839,6 +5839,16 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
         else:
             st.success("Saved. A new % sets Budgeted yearly = Actual × (1 + %). A new yearly amount sets the %.")
         st.rerun()
+    def _line_total(it, field):
+        parts = [s for s in (it.get("subs") or []) if str(s.get("desc") or "").strip()]
+        if parts:
+            return sum(abs(float(s.get(field) or 0)) for s in parts)
+        return abs(float(it.get(field) or 0))
+    _shown = [it for it in items if str(it.get("desc") or "").strip()]
+    if _shown and not plan:
+        _act = sum(_line_total(it, "actual") for it in _shown)
+        _year = sum(_line_total(it, "yearly") for it in _shown)
+        st.caption(f"Total actual {money(_act)}. Total budgeted yearly {money(_year)}. Monthly {money(_year / 12)}.")
     if key == "municipal":
         g, rec = municipal_gross_and_rec(st.session_state)
         st.caption(
@@ -6363,8 +6373,8 @@ def _pr_grids(state: dict, approved: float, current_m: float) -> dict:
     """The three sheets, drawn into the presentation so Excel does not have to be open."""
     costs = ordinary_total(state)
     actual = ordinary_actual(state)
-    pay_year = float(state.get("current_monthly_levy") or 0) * 12.0
-    base = pay_year if pay_year > 0.5 else actual
+    months = max(1, int(state.get("actual_months") or 12))
+    base = (actual / months * 12.0) if 0 < months < 12 and actual > 0.5 else actual
     increase = costs - base if base > 0.5 else costs
     agreed_levy = approved
     agreed_increase = agreed_levy - base if base > 0.5 else agreed_levy
@@ -6378,7 +6388,7 @@ def _pr_grids(state: dict, approved: float, current_m: float) -> dict:
         ["Required Annual Levy", costs, False, "White. Leave it. This is what the bills add up to."],
         ["Required Increase in Levies", increase, False, "White. Leave it. How much more than last year’s ordinary levy."],
         ["Agreed increase — type the rand", agreed_increase, True, "Yellow. Leave it, or type 0 if the levy must stay the same."],
-        ["Total Annual Levy for the Complex", agreed_levy, False, "White. What they pay now, plus the yellow rand."],
+        ["Total Annual Levy for the Complex", agreed_levy, False, "White. Last year’s ordinary levy, plus the yellow rand."],
         ["Above zero means costs remain higher", short, False, "Pink if it is above zero. The bills have not gone down."],
     ]
     levy = {"headers": ["", "For the year", "A month", "What to do"], "rows": []}
@@ -7465,7 +7475,8 @@ def main():
     _reserve_in_levy = _reserve_now if reserve_inside_levy(st.session_state) else 0.0
     ordinary_only = max(0.0, approved - _reserve_in_levy)
     ordinary_only_m = ordinary_only / 12
-    levy_pct = 0.0 if shown_now == 0 else (ordinary_only_m / shown_now) * 100 - 100
+    last_year_m = (actual_year_full / 12.0) if actual_year_full > 0.5 else 0.0
+    levy_pct = 0.0 if last_year_m == 0 else (ordinary_only_m / last_year_m) * 100 - 100
 
     if actual_year > 0 and ord_amt > 0 and 8 <= (ord_amt / actual_year) <= 15:
         st.error(
@@ -7478,7 +7489,7 @@ def main():
 
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Ordinary levy now (monthly)", money(shown_now))
-    m2.metric("Ordinary levy next year (monthly)", money(ordinary_only_m), delta=f"{levy_pct:+.1f}%")
+    m2.metric("Ordinary levy next year (monthly)", money(ordinary_only_m), delta=f"{levy_pct:+.1f}% vs last year")
     m3.metric("Approved ordinary levy", money(approved))
     _last_reserve = 0.0
     for _rr in s.get("levy") or []:
@@ -8072,9 +8083,18 @@ Yellow is the only place they type. White cells follow. A pink cell is a result 
             )
         _approved_now = approved_ordinary(st.session_state)
         _gap_now = _costs_now - _approved_now
-        st.write(
-            f"Costs need **{money(_costs_now)}** ({money(_costs_now / 12)} a month). "
-            f"Approved **{money(_approved_now)}** ({money(_approved_now / 12)} a month)."
+        _months_now = max(1, int(st.session_state.get("actual_months") or 12))
+        _last_now = _actual_now / _months_now * 12.0 if 0 < _months_now < 12 and _actual_now > 0.5 else _actual_now
+        _need_up = _costs_now - _last_now if _last_now > 0.5 else _costs_now
+        _agree_up = _approved_now - _last_now if _last_now > 0.5 else _approved_now
+        _need_pct = (_need_up / _last_now * 100.0) if _last_now > 0.5 else 0.0
+        _agree_pct = (_agree_up / _last_now * 100.0) if _last_now > 0.5 else 0.0
+        st.markdown(
+            f"Last year’s ordinary levy **{money(_last_now)}** ({money(_last_now / 12)} a month).\n\n"
+            f"Required annual levy **{money(_costs_now)}** ({money(_costs_now / 12)} a month).\n\n"
+            f"Required increase **{money(_need_up)}** ({_need_pct:+.1f}%).\n\n"
+            f"Total annual levy agreed **{money(_approved_now)}** ({money(_approved_now / 12)} a month).\n\n"
+            f"Agreed increase **{money(_agree_up)}** ({_agree_pct:+.1f}%)."
         )
         if _mode == "hold":
             stay = levy_stay_amount(st.session_state)
