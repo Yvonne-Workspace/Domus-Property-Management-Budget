@@ -137,7 +137,7 @@ def refresh_special(state: dict, fill_only: bool = False) -> int:
             continue
         rows.append(old)
         seen.add(norm(desc))
-    auto = f"2026 is this year. {NOW_YEAR + 1} is the budget year. A later year stays on the plan only."
+    auto = f"{budget_plan_year(state)} is the budget year. The year before it is the actual year. A later year stays on the plan only."
     for p in state.get("ymp") or []:
         desc = str(p.get("desc") or "").strip()
         if not desc or _plan_header_word(desc):
@@ -950,24 +950,24 @@ def prev_admin_contributions(state: dict) -> float:
 
 
 def reserve_project_spend(state: dict) -> float:
-    """What the reserve pays in the budget being prepared. 2026/2027 uses the 2027 plan column."""
+    """What the reserve pays in the budget being prepared. A year that starts in 2026 uses the 2026 column."""
     total = 0.0
     if not state.get("special_in_ordinary"):
-        _start, end = financial_year_pair(state)
+        year = budget_plan_year(state)
         names = set()
         for p in state.get("ymp") or []:
             desc = str(p.get("desc") or "").strip()
             if not desc:
                 continue
             names.add(norm(desc))
-            total += max(0.0, plan_amount(p.get("years") or [], end))
+            total += max(0.0, plan_amount(p.get("years") or [], year))
         for r in state["sections"].get("special") or []:
             if norm(r.get("desc") or "") in names:
                 continue
-            if end == NOW_YEAR + 1:
-                total += max(0.0, float(r.get("yearly") or 0))
-            elif end == NOW_YEAR:
+            if year == NOW_YEAR:
                 total += max(0.0, float(r.get("this_budget") or 0))
+            elif year == NOW_YEAR + 1:
+                total += max(0.0, float(r.get("yearly") or 0))
     for key in ("expenditure", "rm", "personnel", "tax"):
         for r in state["sections"].get(key) or []:
             total += funded_by_reserve(state, r)
@@ -2420,9 +2420,10 @@ def plan_amount(years, year: int) -> float:
     return 0.0
 
 
-def budget_uses_this_plan_year(state: dict) -> bool:
-    """A budget that starts in 2026 uses the 2026 plan, not the 2027 column."""
-    return budget_calendar_year(state) <= NOW_YEAR
+def budget_plan_year(state: dict) -> int:
+    """The plan column for the budget being written. 01-03-2026 / 28-02-2027 uses 2026, not 2027."""
+    start, _end = financial_year_pair(state)
+    return start
 
 
 def straighten_plan(state: dict) -> None:
@@ -3329,9 +3330,8 @@ def generate_excel(state: dict) -> BytesIO:
         sheet.page_margins.right = 0.45
         sheet.page_margins.top = 0.4
         if state.get("show_estimate_note"):
-            months = int(state.get("actual_months") or 0)
-            if months < 1 or months > 11:
-                months = 10
+            months = int(state.get("actual_months") or 12)
+            months = min(12, max(1, months))
             left = 12 - months
             # Rows 1–2 only. Row 3 is already merged on some sheets, and an overlap makes Excel repair the file.
             if not any(
@@ -3354,8 +3354,12 @@ def generate_excel(state: dict) -> BytesIO:
                 box = sheet["H1"]
                 box.value = (
                     "ACTUALS ARE ESTIMATES\n"
-                    f"The Actual totals are estimates. Only {months} months of figures were available. "
-                    f"The remaining {left} months may still change these totals."
+                    + (
+                        f"The Actual totals are estimates. Only {months} months of figures were available. "
+                        f"The remaining {left} months may still change these totals."
+                        if left
+                        else "The Actual totals cover a full 12 months. They are still estimates until the year is closed."
+                    )
                 )
                 box.font = Font(name="Calibri", bold=True, size=18, color="7A1F1F")
                 box.alignment = Alignment(wrap_text=True, horizontal="center", vertical="center")
@@ -3682,7 +3686,8 @@ def generate_excel(state: dict) -> BytesIO:
             if covers or recs:
                 names = [c.get("desc") or "fixed charge" for c in covers] + [c.get("desc") or "recovery" for c in recs]
                 extra = "Owners pay this aside (" + ", ".join(names) + "). That amount is left out of the ordinary levy once."
-                note = f"{note} | {extra}".strip(" |") if note else extra
+                if extra not in note:
+                    note = f"{note} | {extra}".strip(" |") if note else extra
             if in_levy and not skip_from_ordinary(it, state, ignore_reserve=True):
                 piece = None
                 if covers or recs:
@@ -4531,22 +4536,10 @@ def generate_excel(state: dict) -> BytesIO:
     res["B4"] = state.get("fin_year") or ""
     res.row_dimensions[1].height = 64
     brand(res)
-    use_this_plan = budget_uses_this_plan_year(state)
     fy_start, fy_end = financial_year_pair(state)
     actual_label = f"{fy_start - 1}/{fy_start}"
     budget_label = f"{fy_start}/{fy_end}"
-    plan_year = fy_end
-    next_year = fy_end
-
-    def _plan_col(year: int) -> str:
-        idx = 5 + (year - start_y)
-        if not 5 <= idx <= 14:
-            idx = 6
-        return get_column_letter(idx)
-
-    plan_col = _plan_col(plan_year)
-    next_col = _plan_col(next_year)
-    plan_sum = f"SUM('10 YMP'!{plan_col}6:{plan_col}200)"
+    plan_year = budget_plan_year(state)
     found_years = re.findall(r"20\d{2}", state.get("fin_year") or "")
     budget_year = int(found_years[0]) if found_years else (NOW_YEAR + 1)
     res.column_dimensions["B"].width = 42
@@ -4743,14 +4736,12 @@ def generate_excel(state: dict) -> BytesIO:
         for it in jobs:
             desc = it.get("desc") or ""
             spent = abs(float(it.get("actual") or 0))
-            if "actual_budget" in it:
-                budgeted = abs(float(it.get("actual_budget") or 0))
+            on_plan = norm(desc) in by_plan
+            if on_plan:
+                budgeted = _year_amt(desc, (fy_start - 1) - start_y)
+                nxt = _year_amt(desc, fy_start - start_y)
             else:
-                budgeted = _year_amt(desc, fy_start - start_y)
-                if budgeted < 0.5 and fy_start == NOW_YEAR:
-                    budgeted = abs(float(it.get("this_budget") or 0))
-            nxt = _year_amt(desc, fy_end - start_y)
-            if nxt < 0.5 and fy_end == NOW_YEAR + 1:
+                budgeted = abs(float(it.get("actual_budget") or it.get("this_budget") or 0))
                 nxt = abs(float(it.get("yearly") or 0))
             note = clean_note(it.get("note"))
             prepared.append((desc, budgeted, spent, nxt, note))
@@ -6816,7 +6807,7 @@ def pr_pack(state: dict) -> dict:
         "sections": sections,
         "close": close,
         "grids": _pr_grids(state, approved, current_m),
-        "use_this_plan": budget_uses_this_plan_year(state),
+        "use_this_plan": budget_calendar_year(state) <= NOW_YEAR,
     }
 
 
@@ -8597,17 +8588,14 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             key = norm(desc)
             seen_jobs.add(key)
             old = special_by.get(key) or {}
-            if "actual_budget" in old:
-                budgeted = float(old.get("actual_budget") or 0)
-            else:
-                budgeted = plan_amount(p.get("years") or [], fy_start)
+            allowed = plan_amount(p.get("years") or [], fy_start - 1)
             spent = float(old.get("actual") or 0)
             job_rows.append({
                 "Job": desc,
-                "Budgeted": budgeted,
+                "Budgeted": allowed,
                 "Spent": spent,
-                "Over / under": spent - budgeted,
-                budget_label: plan_amount(p.get("years") or [], fy_end),
+                "Over / under": spent - allowed,
+                budget_label: plan_amount(p.get("years") or [], fy_start),
                 "Notes": "" if str(old.get("note") or "").startswith("2026 is this year") else (old.get("note") or ""),
             })
         for key, old in special_by.items():
@@ -8657,8 +8645,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             if st.button("Save reserve jobs", type="primary"):
                 plan_rows = st.session_state.setdefault("ymp", [])
                 specials = st.session_state.sections.setdefault("special", [])
-                year_idx = fy_end - NOW_YEAR
-                start_idx = fy_start - NOW_YEAR
+                year_idx = fy_start - NOW_YEAR
+                start_idx = (fy_start - 1) - NOW_YEAR
                 for _, rec in edited_jobs.iterrows():
                     desc = str(rec.get("Job") or "").strip()
                     if not desc:
@@ -8674,11 +8662,9 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                     hit["actual"] = spent
                     hit["actual_budget"] = budgeted
                     if fy_start == NOW_YEAR:
-                        hit["this_budget"] = budgeted
-                    if fy_end == NOW_YEAR + 1:
-                        hit["yearly"] = nxt
-                    elif fy_end <= NOW_YEAR:
                         hit["this_budget"] = nxt
+                    elif fy_start == NOW_YEAR + 1:
+                        hit["yearly"] = nxt
                     if note:
                         hit["note"] = note
                         hit["note_edited"] = True
