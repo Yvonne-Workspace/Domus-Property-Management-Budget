@@ -840,11 +840,14 @@ def ordinary_actual(state: dict) -> float:
 
 
 def levy_stay_amount(state: dict) -> float:
-    """What owners pay now, for the year. No increase stays on this figure."""
+    """Last year’s ordinary levy. No increase stays on that total, not on this month’s debit."""
+    actual = ordinary_actual(state)
+    if actual > 0.5:
+        return actual
     current_m = float(state.get("current_monthly_levy") or 0)
     if current_m > 0.5:
         return current_m * 12.0
-    return ordinary_actual(state)
+    return 0.0
 
 
 def approved_ordinary(state: dict) -> float:
@@ -3711,7 +3714,7 @@ def generate_excel(state: dict) -> BytesIO:
     ws["H8"] = "Annual Levy Required: The total levy amount that needs to be collected from the entire complex over the year to cover the costs."
     ws["H9"] = "Required Levy Increase: The additional amount that needs to be added to the current annual levy to ensure that the total yearly levy covers the projected costs."
     ws["H10"] = (
-        "No increase. Leave this yellow number. It keeps what owners pay now. Do not type 0. Zero charges last year’s lower total, and the PQ goes down."
+        "No increase. Leave this at 0. The levy stays on last year’s ordinary levy."
         if _mode == "hold" else
         "This follows the costs. It is the change from last year’s ordinary levy, not from the monthly levy. Leave it to keep the true increase. Type 0 to charge the same as last year."
     )
@@ -3723,7 +3726,7 @@ def generate_excel(state: dict) -> BytesIO:
     if _pay_base < 0.5:
         _pay_base = _ord_actual
     if _mode == "hold" and _ord_actual > 0.5:
-        _seed_increase = _pay_base - _ord_actual
+        _seed_increase = 0.0
     elif _ord_actual > 0.5:
         _seed_increase = _approved_year - _ord_actual
     elif _pay_base > 0.5:
@@ -8302,14 +8305,14 @@ Yellow is the only place they type. White cells follow. A pink cell is a result 
         st.subheader("Meeting decision — Levies received")
         st.caption(
             "The cost lines do not change. This choice only sets what owners are charged. "
-            "Levies stay as they are keeps the current monthly levy, even when this year’s costs are lower."
+            "Same as last year keeps last year’s ordinary levy. It does not follow this month’s debit."
         )
         _mode = st.radio(
             "What should owners be charged?",
             ["costs", "hold", "pct", "amount"],
             format_func=lambda x: {
                 "costs": "What the costs need",
-                "hold": "Levies stay as they are (no increase, and no decrease)",
+                "hold": "Same as last year’s ordinary levy (no increase)",
                 "pct": "A % on last year’s levies",
                 "amount": "A rand amount for the year",
             }[x],
@@ -8350,7 +8353,10 @@ Yellow is the only place they type. White cells follow. A pink cell is a result 
         if _mode == "hold":
             stay = levy_stay_amount(st.session_state)
             if stay > 0.5:
-                st.caption(f"No increase. Owners keep paying what they pay now, {money(stay)} a year ({money(stay / 12)} a month). The PQ stays the same.")
+                st.caption(
+                    f"No increase. The levy stays on last year’s ordinary levy, {money(stay)} a year ({money(stay / 12)} a month). "
+                    "Leave the yellow cell at 0."
+                )
             else:
                 st.warning("Type the current ordinary levy on the left. That is what owners pay now.")
         if _actual_now > 0.5 and _mode == "pct":
