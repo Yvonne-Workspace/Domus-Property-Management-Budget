@@ -3711,7 +3711,7 @@ def generate_excel(state: dict) -> BytesIO:
     ws["H8"] = "Annual Levy Required: The total levy amount that needs to be collected from the entire complex over the year to cover the costs."
     ws["H9"] = "Required Levy Increase: The additional amount that needs to be added to the current annual levy to ensure that the total yearly levy covers the projected costs."
     ws["H10"] = (
-        "No increase. Leave this at 0. What owners will pay stays on what they pay now. The PQ does not change."
+        "No increase. Leave this yellow number. It keeps what owners pay now. Do not type 0. Zero charges last year’s lower total, and the PQ goes down."
         if _mode == "hold" else
         "This follows the costs. It is the change from last year’s ordinary levy, not from the monthly levy. Leave it to keep the true increase. Type 0 to charge the same as last year."
     )
@@ -9262,14 +9262,31 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.session_state["_xlsx_pct"] = bool(st.session_state.get("show_pct"))
             st.session_state["_xlsx_levy_pct"] = bool(st.session_state.get("show_levy_pct"))
             st.session_state["_xlsx_note"] = bool(st.session_state.get("show_estimate_note"))
+            st.session_state["_xlsx_decision"] = (
+                st.session_state.get("levy_approve_mode") or "costs",
+                round(float(st.session_state.get("levy_approved_pct") or 0), 4),
+                round(float(st.session_state.get("levy_approved_amount") or 0), 2),
+                round(float(st.session_state.get("current_monthly_levy") or 0), 2),
+                st.session_state.get("reserve_mode") or "amount",
+                round(float(st.session_state.get("reserve_amount") or 0), 2),
+            )
         built = st.session_state.get("xlsx")
+        decision_now = (
+            st.session_state.get("levy_approve_mode") or "costs",
+            round(float(st.session_state.get("levy_approved_pct") or 0), 4),
+            round(float(st.session_state.get("levy_approved_amount") or 0), 2),
+            round(float(st.session_state.get("current_monthly_levy") or 0), 2),
+            st.session_state.get("reserve_mode") or "amount",
+            round(float(st.session_state.get("reserve_amount") or 0), 2),
+        )
         stale = built and (
             st.session_state.get("_xlsx_pct") != bool(st.session_state.get("show_pct"))
             or st.session_state.get("_xlsx_levy_pct") != bool(st.session_state.get("show_levy_pct"))
             or st.session_state.get("_xlsx_note") != bool(st.session_state.get("show_estimate_note"))
+            or st.session_state.get("_xlsx_decision") != decision_now
         )
         if stale:
-            st.info("A tick changed. Click Build Excel file again, then download.")
+            st.info("The levy choice changed. Click Build Excel file again, then download. The file already waiting is the previous one.")
         elif built:
             name = re.sub(r"\s+", "_", st.session_state.complex_name)
             st.download_button(
