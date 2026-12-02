@@ -63,14 +63,28 @@ def clean_note(v) -> str:
     if v is None:
         return ""
     try:
-        if isinstance(v, float) and pd.isna(v):
+        if pd.isna(v):
             return ""
-    except Exception:
+    except (TypeError, ValueError):
         pass
     s = str(v).strip()
     if s.lower() in ("nan", "none", "nat", "<na>"):
         return ""
     return s
+
+
+def cell_float(v) -> float:
+    if v is None:
+        return 0.0
+    try:
+        if pd.isna(v):
+            return 0.0
+    except (TypeError, ValueError):
+        return 0.0
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def norm(s: str) -> str:
@@ -8945,17 +8959,17 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         if st.button("Save 10-year plan", type="primary"):
             kept = []
             for _, r in ed.iterrows():
-                desc = str(r.get("Project") or "").strip()
-                years = [float(r.get(ylabels[i]) or r.get(f"Year {i+1}") or 0) for i in range(10)]
+                desc = clean_note(r.get("Project"))
+                years = [cell_float(r.get(ylabels[i])) or cell_float(r.get(f"Year {i+1}")) for i in range(10)]
                 if not desc and not any(abs(y) > 0.5 for y in years):
                     continue
                 kept.append({
                     "desc": desc,
-                    "first_cycle": r.get("First cycle") or "",
-                    "freq": r.get("Frequency") or "",
-                    "estimate": float(r.get("Current estimate") or 0),
+                    "first_cycle": clean_note(r.get("First cycle")),
+                    "freq": clean_note(r.get("Frequency")),
+                    "estimate": cell_float(r.get("Current estimate")),
                     "years": years,
-                    "note": str(r.get("Note") or "").strip(),
+                    "note": clean_note(r.get("Note")),
                 })
             n = replace_plan(st.session_state, kept)
             st.session_state["ymp_nonce"] = nonce + 1
