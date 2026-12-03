@@ -547,6 +547,21 @@ def funded_by_reserve(state: dict, r: dict) -> float:
     return 0.0
 
 
+def reserve_paid_already(state: dict, r: dict) -> float:
+    """Paid from the reserve this year. Budgeted yearly is 0, so it is not next year's reserve."""
+    funded = funded_by_reserve(state, r)
+    if funded < 0.5 or abs(float(r.get("yearly") or 0)) > 0.5:
+        return 0.0
+    return funded
+
+
+def reserve_funded_next(state: dict, r: dict) -> float:
+    """Reserve payment in the new budget. A line with no budget stays in the year already paid."""
+    if abs(float(r.get("yearly") or 0)) < 0.5:
+        return 0.0
+    return funded_by_reserve(state, r)
+
+
 def cost_for_levy(state: dict, r: dict) -> float:
     """What this cost adds to the ordinary levy after the reserve's share."""
     return max(0.0, cost_net(state, r) - funded_by_reserve(state, r))
@@ -1018,7 +1033,7 @@ def reserve_project_spend(state: dict) -> float:
                 total += max(0.0, float(r.get("yearly") or 0))
     for key in ("expenditure", "rm", "personnel", "tax"):
         for r in state["sections"].get(key) or []:
-            total += funded_by_reserve(state, r)
+            total += reserve_funded_next(state, r)
     return total
 
 
@@ -1071,6 +1086,9 @@ def projected_reserve(state: dict) -> float:
         if family(r.get("desc") or "") == "reserve":
             last = float(r.get("actual") or 0)
     spent_last = municipal_paid_by_reserve(state)
+    for key in ("expenditure", "rm", "personnel", "tax"):
+        for r in (state.get("sections") or {}).get(key) or []:
+            spent_last += reserve_paid_already(state, r)
     if not state.get("special_in_ordinary"):
         spent_last += sum(
             max(0.0, float(r.get("actual") or 0))
@@ -3838,11 +3856,12 @@ def generate_excel(state: dict) -> BytesIO:
     interest_rows = []
     reserve_interest_names = {norm(r.get("desc") or "") for r in reserve_interest_lines(state)}
     reserve_mark_rows = []
+    reserve_already_rows = []
     write_bucket = {"name": None}
 
     def write(items, recovery_as_income=False, in_levy=False, owner_box=False, levy_tick=False, claim_col=False, reserve_col=False, mains=None, l_rows=None, no_pct=False, track_interest=False):
         """Old pack formulas: F = D*(1+E), G = F/12. Recoveries shown as positive income when asked."""
-        nonlocal r, reserve_mark_rows, cover_pending, recovery_excel_rows, reserve_from_rows, muni_from_rows, interest_rows, block_last, total_claim_rows
+        nonlocal r, reserve_mark_rows, reserve_already_rows, cover_pending, recovery_excel_rows, reserve_from_rows, muni_from_rows, interest_rows, block_last, total_claim_rows
         covered = set()
         for it in items or []:
             parent = str(it.get("desc") or "").strip()
@@ -3905,6 +3924,8 @@ def generate_excel(state: dict) -> BytesIO:
                 mains.append(r)
             if reserve_col:
                 reserve_mark_rows.append(r)
+                if reserve_paid_already(state, it) > 0.5:
+                    reserve_already_rows.append(r)
             ins = float(it.get("insurance") or 0)
             rec = bool(it.get("is_recovery")) and not recovery_as_income
             claim_actual = 0.0
@@ -4039,7 +4060,11 @@ def generate_excel(state: dict) -> BytesIO:
                         note = f"{note} | {extra}".strip(" |") if note else extra
             if reserve_col:
                 inp(ws.cell(r, 10), funded_by_reserve(state, it), MONEY)
-                if funded_by_reserve(state, it) > 0.5:
+                paid_now = reserve_paid_already(state, it)
+                if paid_now > 0.5:
+                    extra = "Paid from the reserve this year " + f"{paid_now:,.2f}" + ". It comes off the actual year on the reserve sheet. It is not in next year’s reserve, and it does not change the new levy."
+                    note = f"{note} | {extra}".strip(" |") if note else extra
+                elif funded_by_reserve(state, it) > 0.5:
                     extra = "Funded by reserve " + f"{funded_by_reserve(state, it):,.2f}" + ". That rand is left out of the ordinary levy."
                     note = f"{note} | {extra}".strip(" |") if note else extra
             cnote = ws.cell(r, 8, note)
@@ -4319,8 +4344,9 @@ def generate_excel(state: dict) -> BytesIO:
             cut.append(f"F{n}")
     if cut:
         bits += "-" + "-".join(cut)
-    if reserve_mark_rows:
-        bits += f"-({yes_sum(reserve_mark_rows)})"
+    next_reserve_rows = [n for n in reserve_mark_rows if n not in reserve_already_rows]
+    if next_reserve_rows:
+        bits += f"-({yes_sum(next_reserve_rows)})"
     if reserve_inside_levy(state):
         bits += "+RESERVE!C8"
     claim_line = None
@@ -4742,8 +4768,8 @@ def generate_excel(state: dict) -> BytesIO:
         eu_cols.append(("10-year projects", _bucket_year(levy_buckets["special"])))
     if levy_buckets["projects"]:
         eu_cols.append(("Special projects", _bucket_year(levy_buckets["projects"])))
-    if reserve_mark_rows and any(funded_by_reserve(state, it) > 0.5 for key in ("expenditure", "rm", "personnel", "tax") for it in s.get(key) or []):
-        eu_cols.append(("Reserve pays", "-(" + "+".join(f"BUDGET!J{n}" for n in reserve_mark_rows) + ")"))
+    if next_reserve_rows and any(reserve_funded_next(state, it) > 0.5 for key in ("expenditure", "rm", "personnel", "tax") for it in s.get(key) or []):
+        eu_cols.append(("Reserve pays", "-(" + "+".join(f"BUDGET!J{n}" for n in next_reserve_rows) + ")"))
     if income_refs:
         eu_cols.append(("Income off", "-(" + "+".join(income_refs) + ")"))
     extra_cols = []
@@ -5109,6 +5135,14 @@ def generate_excel(state: dict) -> BytesIO:
             res.cell(left_at, 5).alignment = Alignment(wrap_text=True, vertical="center")
             left_rows.append(left_at)
             left_at += 1
+        for paid_row_n in reserve_already_rows:
+            res.cell(left_at, 2, ws.cell(paid_row_n, 2).value or "Paid from the reserve")
+            fml(res.cell(left_at, 4), f"N(BUDGET!J{paid_row_n})")
+            res.cell(left_at, 5, "Paid this year from the reserve. Not in next year’s budget. Does not change the new levy.").font = Font(italic=True, size=9, color="1F4E79")
+            res.cell(left_at, 5).alignment = Alignment(wrap_text=True, vertical="center")
+            res.row_dimensions[left_at].height = 30
+            left_rows.append(left_at)
+            left_at += 1
         actual_end = left_at - 1 if left_rows else hdr_row
         res_frame(plan_title, actual_end)
 
@@ -5136,14 +5170,10 @@ def generate_excel(state: dict) -> BytesIO:
             res.row_dimensions[bud_at].height = 22
             budget_rows.append(bud_at)
             bud_at += 1
-        funded_now = 0.0
-        if reserve_mark_rows:
-            for key in ("expenditure", "rm", "personnel", "tax"):
-                for it in (s.get(key) or []):
-                    funded_now += funded_by_reserve(state, it)
-        if reserve_mark_rows and funded_now > 0.5:
+        funded_now = sum(reserve_funded_next(state, it) for key in ("expenditure", "rm", "personnel", "tax") for it in (s.get(key) or []))
+        if next_reserve_rows and funded_now > 0.5:
             res.cell(bud_at, 2, "Funded by reserve, typed on the budget")
-            fml(res.cell(bud_at, 3), "+".join(f"N(BUDGET!J{n})" for n in reserve_mark_rows))
+            fml(res.cell(bud_at, 3), "+".join(f"N(BUDGET!J{n})" for n in next_reserve_rows))
             res.cell(bud_at, 5, "A rand typed in Funded by reserve on the budget sheet. It lowers the levy and this reserve.").font = Font(italic=True, size=9, color="1F4E79")
             res.cell(bud_at, 5).alignment = Alignment(wrap_text=True, vertical="center")
             budget_rows.append(bud_at)
@@ -5152,8 +5182,8 @@ def generate_excel(state: dict) -> BytesIO:
         res_frame(budget_title, budget_end)
         sheet_end = budget_end
         funded_tail = ""
-        if reserve_mark_rows and funded_now <= 0.5:
-            funded_tail = "+(" + "+".join(f"N(BUDGET!J{n})" for n in reserve_mark_rows) + ")"
+        if next_reserve_rows and funded_now <= 0.5:
+            funded_tail = "+(" + "+".join(f"N(BUDGET!J{n})" for n in next_reserve_rows) + ")"
     else:
         rr = hdr_row + 1
         res.cell(rr, 2, "The maintenance plan is paid from the ordinary levy, so it is not listed here.").font = Font(italic=True, size=9, color="9C0006")
