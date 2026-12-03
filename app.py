@@ -1145,7 +1145,7 @@ def reserve_contribution(state: dict) -> float:
     if mode == "pct25":
         return last_reserve_paid(state) * 0.25
     if mode == "pct":
-        return last_reserve_paid(state) * float(state.get("reserve_pct") or 0) / 100.0
+        return last_reserve_paid(state) * (1 + float(state.get("reserve_pct") or 0) / 100.0)
     if mode == "rm100":
         return rm_budget(state)
     return float(state.get("reserve_amount") or 0)
@@ -4985,16 +4985,16 @@ def generate_excel(state: dict) -> BytesIO:
         else:
             _reserve_rate = 0.15
         res_pct.value = "=C8"
-        res["E5"] = "This is the agreed %. It is a % of last year’s reserve contribution. The rand follows it."
+        res["E5"] = "This is the agreed increase. 10% means last year’s reserve contribution plus 10%. The rand follows it."
     res["B8"] = "Agreed reserve — type the %" if _reserve_is_pct else "Agreed reserve — type the rand"
     if _reserve_is_pct:
         inp(res["C8"], _reserve_rate, "0.0%")
         res["C8"].font = Font(name="Calibri", color=BLUE, size=18)
-        fml(res["D8"], "IF(C7=0,0,C7*C8/12)", "C6EFCE")
+        fml(res["D8"], "IF(C7=0,0,C7*(1+C8)/12)", "C6EFCE")
         res["E8"] = (
-            "Type the agreed %. 10% means 10% of last year’s reserve contribution. The rand follows this %. The monthly column is that rand."
+            "Type the agreed increase. 10% means last year’s reserve contribution plus 10%. The monthly column is that new rand."
             if not reserve_inside_levy(state) else
-            "Type the agreed %. 10% means 10% of last year’s reserve contribution. That rand is inside the one levy. The PQ still shows the two parts."
+            "Type the agreed increase. 10% means last year’s reserve contribution plus 10%. That rand is inside the one levy. The PQ still shows the two parts."
         )
     else:
         inp(res["C8"], float(reserve_contribution(state) or 0), MONEY)
@@ -8964,7 +8964,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             index=["amount", "pct", "rm100"].index(mode_now),
             format_func=lambda x: {
                 "amount": "Own amount",
-                "pct": "A % of last year’s Reserve Fund",
+                "pct": "A % on last year’s Reserve Fund",
                 "rm100": "100% of this year’s Repairs and Maintenance",
             }[x],
         )
@@ -8980,7 +8980,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 "Agreed % (type 10 for 10%)",
                 value=float(st.session_state.get("reserve_pct") or 10),
                 step=0.5,
-                help="10 means 10% of what owners paid into the reserve last year.",
+                help="10 means last year’s reserve contribution plus 10%. It does not mean 10% of that amount.",
             )
         box_help("contrib")
         if st.session_state.reserve_mode == "pct" and last_reserve_paid(st.session_state) < 1:
