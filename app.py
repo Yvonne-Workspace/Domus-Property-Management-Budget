@@ -3765,7 +3765,7 @@ def generate_excel(state: dict) -> BytesIO:
     meet_labels = {
         8: "Required Annual Levy",
         9: "Required Increase in Levies",
-        10: "Agreed increase — type the rand",
+        10: "Agreed increase — type the %" if (state.get("levy_approve_mode") or "costs") == "pct" else "Agreed increase — type the rand",
         11: "Total Annual Levy for the Complex",
     }
     for rr, lab in meet_labels.items():
@@ -3783,6 +3783,8 @@ def generate_excel(state: dict) -> BytesIO:
     ws["H8"] = "Annual Levy Required: The total levy amount that needs to be collected from the entire complex over the year to cover the costs."
     ws["H9"] = "Required Levy Increase: The additional amount that needs to be added to the current annual levy to ensure that the total yearly levy covers the projected costs."
     ws["H10"] = (
+        "Type the agreed %. 10% means last year’s ordinary levy plus 10%. The rand follows this %. Do not type a rand here."
+        if _mode == "pct" else
         "No increase. Leave this at 0. The levy stays on last year’s ordinary levy."
         if _mode == "hold" else
         "This follows the costs. It is the change from last year’s ordinary levy, not from the monthly levy. Leave it to keep the true increase. Type 0 to charge the same as last year."
@@ -4400,24 +4402,42 @@ def generate_excel(state: dict) -> BytesIO:
         fml(ws.cell(9, 6), "IF(OrdinaryActual=0,F8,F8-OrdinaryActual)")
         fml(ws.cell(9, 7), "F9/12")
         agreed = ws.cell(10, 6)
-        if _mode in ("hold", "pct", "amount") and _approved_year > 0.5 and not (
+        if _mode == "pct" and _ord_actual > 0.5:
+            inp(agreed, float(state.get("levy_approved_pct") or 0) / 100.0, "0.0%")
+            agreed.font = Font(name="Calibri", color=BLUE, size=18)
+            agreed.alignment = Alignment(horizontal="center", vertical="center")
+            month = ws.cell(10, 7)
+            month.value = "=IF(OrdinaryActual=0,0,OrdinaryActual*F10/12)"
+            month.font = Font(name="Calibri", size=11)
+            month.number_format = MONEY
+            month.alignment = Alignment(horizontal="center", vertical="center")
+            fml(ws.cell(11, 6), "IF(OrdinaryActual=0,F8,OrdinaryActual*(1+F10))")
+        elif _mode in ("hold", "amount") and _approved_year > 0.5 and not (
             _mode == "amount" and float(state.get("levy_approved_amount") or 0) < 0.5
-        ) and not (_mode == "pct" and _ord_actual < 0.5):
+        ):
             inp(agreed, _seed_increase, MONEY)
+            agreed.font = Font(name="Calibri", color=BLUE, size=14)
+            agreed.alignment = Alignment(horizontal="center", vertical="center")
+            month = ws.cell(10, 7)
+            month.value = "=F10/12"
+            month.font = Font(name="Calibri", size=11)
+            month.number_format = MONEY
+            month.alignment = Alignment(horizontal="center", vertical="center")
+            fml(ws.cell(11, 6), "IF(OrdinaryActual=0,F10,OrdinaryActual+F10)")
         else:
             agreed.value = "=F9"
             fill(agreed, YELLOW)
             agreed.border = THIN
             agreed.protection = Protection(locked=False)
             agreed.number_format = MONEY
-        agreed.font = Font(name="Calibri", color=BLUE, size=14)
-        agreed.alignment = Alignment(horizontal="center", vertical="center")
-        month = ws.cell(10, 7)
-        month.value = "=F10/12"
-        month.font = Font(name="Calibri", size=11)
-        month.number_format = MONEY
-        month.alignment = Alignment(horizontal="center", vertical="center")
-        fml(ws.cell(11, 6), "IF(OrdinaryActual=0,F10,OrdinaryActual+F10)")
+            agreed.font = Font(name="Calibri", color=BLUE, size=14)
+            agreed.alignment = Alignment(horizontal="center", vertical="center")
+            month = ws.cell(10, 7)
+            month.value = "=F10/12"
+            month.font = Font(name="Calibri", size=11)
+            month.number_format = MONEY
+            month.alignment = Alignment(horizontal="center", vertical="center")
+            fml(ws.cell(11, 6), "IF(OrdinaryActual=0,F10,OrdinaryActual+F10)")
         fml(ws.cell(11, 7), "F11/12", "C6EFCE")
         fml(ws.cell(12, 6), "F8-F11", RED)
         fml(ws.cell(12, 7), "F12/12", RED)
@@ -4434,6 +4454,8 @@ def generate_excel(state: dict) -> BytesIO:
             pct = ws["F5"]
             if reserve_inside_levy(state):
                 pct.value = '=IF(OrdinaryActual=0,"",(F11-MIN(RESERVE!C8,MAX(0,F11-(F8-RESERVE!C8)))-OrdinaryActual)/OrdinaryActual)'
+            elif _mode == "pct":
+                pct.value = "=F10"
             else:
                 pct.value = '=IF(OrdinaryActual=0,"",(F11-OrdinaryActual)/OrdinaryActual)'
             pct.number_format = "0.0%"
@@ -4441,7 +4463,11 @@ def generate_excel(state: dict) -> BytesIO:
             pct.border = THIN
             pct.alignment = Alignment(horizontal="center", vertical="center")
             ws.merge_cells("G5:H5")
-            ws["G5"] = "Ordinary levy only. The % follows the rand. It does not change the levy."
+            ws["G5"] = (
+                "This is the agreed %. The levy follows it."
+                if _mode == "pct" else
+                "Ordinary levy only. The % follows the rand. It does not change the levy."
+            )
             ws["G5"].font = Font(name="Calibri", italic=True, size=9, color=NAVY)
             ws["G5"].alignment = Alignment(vertical="center", wrap_text=True)
             ws.row_dimensions[5].height = 24
@@ -5621,14 +5647,26 @@ def _read_meeting_from_sheet(wb, data: dict) -> None:
         label = str(ws.cell(r, 2).value or "")
         if label.startswith("Agreed increase"):
             year_v = ws.cell(r, 6).value
+            fmt = str(ws.cell(r, 6).number_format or "")
             if isinstance(year_v, (int, float)):
-                actual = 0.0
-                for it in (data.get("sections") or {}).get("levy") or []:
-                    if family(it.get("desc") or "") == "ordinary":
-                        actual = float(it.get("actual") or 0)
-                        break
-                data["levy_approve_mode"] = "amount"
-                data["levy_approved_amount"] = actual + float(year_v) if actual > 0.5 else float(year_v)
+                if "%" in label or "%" in fmt:
+                    pct = float(year_v)
+                    if abs(pct) <= 2:
+                        pct *= 100.0
+                    data["levy_approve_mode"] = "pct"
+                    data["levy_approved_pct"] = pct
+                else:
+                    actual = 0.0
+                    for it in (data.get("sections") or {}).get("levy") or []:
+                        if family(it.get("desc") or "") == "ordinary":
+                            actual = float(it.get("actual") or 0)
+                            break
+                    seeded = actual * float(data.get("levy_approved_pct") or 0) / 100.0
+                    if data.get("levy_approve_mode") == "pct" and abs(float(year_v) - seeded) < 2:
+                        pass
+                    else:
+                        data["levy_approve_mode"] = "amount"
+                        data["levy_approved_amount"] = actual + float(year_v) if actual > 0.5 else float(year_v)
             continue
         if label.startswith("Approved") and "%" in label:
             got = ws.cell(r, 5).value
@@ -7234,7 +7272,7 @@ def pr_slides(pack: dict) -> list:
             [
                 {"where": "Required Annual Levy", "do": "White. The bills, added up.", "why": f"That is {pack.get('costs_year') or 'the yearly total'} for the year, {pack.get('costs_month') or 'the monthly total'} a month. Not the levy until the meeting agrees it."},
                 {"where": "Required Increase in Levies", "do": "White. How much more the bills need.", "why": "More rands than owners pay now. Not last year's cash in the bank."},
-                {"where": "Agreed increase — type the rand", "do": "Yellow. This is the pen.", "why": "Leave it to keep the true increase. Type 0 if the levy must stay put. Type another rand only when the meeting agrees. Rands, not a percentage."},
+                {"where": "Agreed increase", "do": "Yellow. This is the pen.", "why": "If the meeting chose a %, this cell is that %. Otherwise it is the rand. Type 0 if the levy must stay put."},
                 {"where": "Total Annual Levy for the Complex", "do": "White. What they pay now, plus the yellow rand.", "why": "Type 0 and every unit on the PQ stays the same."},
                 {"where": "Ordinary levy increase", "do": "The grocery-run percentage only.", "why": "It follows the yellow rand. It does not include the reserve. The jar has its own percentage on the Reserve sheet. Never add the two."},
                 {"where": "Above zero means costs remain higher", "do": "Pink. A warning, not a second bill.", "why": "Above zero, the bills are still bigger than the levy. Below zero, the bills dropped and the levy was not cut."},
@@ -8334,13 +8372,13 @@ You prepare the budget. The trustees decide in the meeting.
 
 **Download Excel** on the Download tab. Tick **Include the % column** only when this complex wants a % on each line. Tick **Show the ordinary levy increase %** only when the increase is small enough to show the PRs. Leave it off when the increase is high. That % is above the meeting block on the Budget sheet only. The reserve % is above the meeting block on the Reserve sheet only. They are not on the same page, and neither % is on the PQ sheet. Tick **Actuals are estimates** when the Actual column is not a full 12 months. The notice sits in a large box to the right of the logo. Then click **Build Excel file**. **BUDGET** is the levy. **RESERVE** is the reserve fund. **PQ** is the invoice. **EACH UNIT** is what each owner pays. **10 YMP** is the plan.
 
-The % on the sheet follows the yellow rand. It does not drive the rand. The meeting still agrees a rand on **Agreed increase**, not a %.
+The % on the sheet follows the yellow rand, unless you chose **A % on last year’s levies**. Then the yellow cell is the agreed %, and the rand follows it.
 
 The meeting block is at the top of **BUDGET**.
 
 - **Required Annual Levy** is locked. It is what the bills add up to.
 - **Required Increase in Levies** is the rand the costs need above last year’s ordinary levy. It is not compared with the current monthly levy. The % is not on the sheet unless you ticked **Show the levy increase % at the top**. If the costs need 5.5% more than last year, that tick shows 5.5%. There is no second %.
-- **Agreed increase** is yellow. Leave it to keep that increase. Type **0** to charge the same as last year’s ordinary levy. That is not a decrease.
+- **Agreed increase** is yellow. If you chose a %, this cell is that % (type 10% for 10%). Otherwise it is the rand. Type **0** to charge the same as last year’s ordinary levy. That is not a decrease.
 - **Total Annual Levy for the Complex** and the pink line under it calculate. The note says **Above zero means costs remain higher**. It is not added again.
 - **Agreed reserve** is yellow, on the **RESERVE** sheet. Type the reserve contribution in rands. It is not on the normal budget and not a line under Levy Income. Changing it does not change the ordinary levy, unless you chose **Added into the ordinary levy**. Then that rand is inside the one levy, and the PQ still shows the two parts.
 
