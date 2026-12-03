@@ -5924,14 +5924,10 @@ def rollup_breakdown(it: dict) -> None:
 
 
 def _take_breakdown(desc: str, pools: dict) -> list | None:
+    """Exact main account only. A loose match was moving the parts onto the wrong line."""
     n = norm(desc)
     if n in pools:
         return pools.pop(n)
-    for k in list(pools):
-        if _same_job(k, n):
-            return pools.pop(k)
-        if "garden" in k and "garden" in n and "repair" not in k and "repair" not in n and "general" not in k and "general" not in n:
-            return pools.pop(k)
     return None
 
 
@@ -5954,23 +5950,26 @@ def subs_editor(key: str) -> None:
             })
     if not rows:
         rows = [{"Main account": names[0], "Detail": "", "Actual": 0.0, "Budgeted yearly": 0.0}]
-    edited = st.data_editor(
-        pd.DataFrame(rows),
-        num_rows="dynamic",
-        use_container_width=True,
-        hide_index=True,
-        key=f"subs_{key}_{int(st.session_state.get(f'_nonce_{key}') or 0)}",
-        column_config={
-            "Main account": st.column_config.SelectboxColumn("Main account", options=names),
-            "Detail": st.column_config.TextColumn("Detail"),
-            "Actual": st.column_config.NumberColumn("Actual", format="%.2f"),
-            "Budgeted yearly": st.column_config.NumberColumn("Budgeted yearly", format="%.2f"),
-        },
-    )
+    nonce = int(st.session_state.get(f"_nonce_{key}") or 0)
+    with st.form(f"subs_form_{key}_{nonce}"):
+        edited = st.data_editor(
+            pd.DataFrame(rows),
+            num_rows="dynamic",
+            use_container_width=True,
+            hide_index=True,
+            key=f"subs_{key}_{nonce}",
+            column_config={
+                "Main account": st.column_config.SelectboxColumn("Main account", options=names, required=True),
+                "Detail": st.column_config.TextColumn("Detail"),
+                "Actual": st.column_config.NumberColumn("Actual", format="%.2f"),
+                "Budgeted yearly": st.column_config.NumberColumn("Budgeted yearly", format="%.2f"),
+            },
+        )
+        submitted = st.form_submit_button("Save breakdown")
     held = [it.get("desc") for it in items if it.get("subs")]
     if held:
         st.caption("Saved under: " + ", ".join(held) + ".")
-    if st.button("Save breakdown", key=f"save_subs_{key}"):
+    if submitted:
         grouped: dict[str, list] = {}
         skipped = []
         last_main = ""
@@ -5993,7 +5992,9 @@ def subs_editor(key: str) -> None:
         pools = dict(grouped)
         for it in st.session_state.sections.get(key) or []:
             got = _take_breakdown(it.get("desc") or "", pools)
-            it["subs"] = got or []
+            if got is None:
+                continue
+            it["subs"] = got
             rollup_breakdown(it)
         if pools or skipped:
             missed = []
@@ -6002,7 +6003,7 @@ def subs_editor(key: str) -> None:
             missed.extend(skipped)
             st.error("These were not attached to a line: " + ", ".join(missed) + ". Pick the main account from the list, for example Garden Services, then Save breakdown again.")
         else:
-            st.session_state[f"_nonce_{key}"] = int(st.session_state.get(f"_nonce_{key}") or 0) + 1
+            st.session_state[f"_nonce_{key}"] = nonce + 1
             apply_levy_lines(st.session_state)
             st.session_state.msg = "Breakdown saved. The main account is now the total of those lines."
             st.rerun()
