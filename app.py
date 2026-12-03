@@ -396,13 +396,21 @@ def is_total_expense_claim(name: str) -> bool:
     )
 
 
+def claim_off_amount(r: dict) -> float:
+    """What comes off the expense total. A typed budget wins. Otherwise the claim received."""
+    yearly = abs(float(r.get("yearly") or 0))
+    if yearly > 0.5:
+        return yearly
+    return abs(float(r.get("actual") or 0))
+
+
 def total_expense_recoveries(state: dict) -> list:
     """Recoveries that come off the whole expense total in the levy, not one line."""
     out = []
     for r in (state.get("sections") or {}).get("recoveries_other") or []:
         if not is_total_expense_claim(r.get("claim_against") or ""):
             continue
-        if abs(float(r.get("yearly") or 0)) < 0.5:
+        if claim_off_amount(r) < 0.5:
             continue
         out.append(r)
     return out
@@ -856,7 +864,7 @@ def ordinary_total(state: dict) -> float:
     if reserve_inside_levy(state):
         total += reserve_contribution(state)
     total -= income_used(state)
-    total -= sum(abs(float(r.get("yearly") or 0)) for r in total_expense_recoveries(state))
+    total -= sum(claim_off_amount(r) for r in total_expense_recoveries(state))
     return max(0.0, total)
 
 
@@ -4011,7 +4019,7 @@ def generate_excel(state: dict) -> BytesIO:
             if claim_col:
                 inp(ws.cell(r, 9), it.get("claim_against") or "")
                 if is_total_expense_claim(it.get("claim_against") or ""):
-                    extra = "The complex paid the suppliers. The insurance paid this back, but did not say which job. This amount comes off the total expenses in next year’s levy, once. The supplier bills stay as they are."
+                    extra = "The complex paid the suppliers. The insurance paid this back, but did not say which job. The Budgeted yearly comes off the total expenses in next year’s levy. If that is 0, the Actual received comes off instead. It comes off once. The supplier bills stay as they are."
                     if extra not in note:
                         note = f"{note} | {extra}".strip(" |") if note else extra
             if reserve_col:
@@ -4304,12 +4312,17 @@ def generate_excel(state: dict) -> BytesIO:
     if total_claim_rows:
         bar("CLAIMS OFF THE EXPENSE TOTAL")
         ws.cell(r, 2, "Less: insurance claims not split by job").font = Font(name="Calibri", bold=True, size=11)
-        fml(ws.cell(r, 6), "-(" + "+".join(f"N(F{n})" for n in total_claim_rows) + ")", TOTAL)
+        fml(
+            ws.cell(r, 6),
+            "-(" + "+".join(f"IF(ABS(N(F{n}))>0.5,ABS(N(F{n})),ABS(N(D{n})))" for n in total_claim_rows) + ")",
+            TOTAL,
+        )
         fml(ws.cell(r, 7), f"F{r}/12", TOTAL)
         claim_note = ws.cell(
             r, 8,
             "The complex paid the suppliers. The insurance paid this back, but did not say which job. "
-            "This amount comes off the total expenses in next year’s levy, once. The supplier bills above stay as they are.",
+            "This comes off the total expenses in next year’s levy, once. "
+            "If Budgeted yearly on the recovery is 0, the Actual received is used. The supplier bills above stay as they are.",
         )
         claim_note.font = Font(name="Calibri", italic=True, size=9, color=NAVY)
         claim_note.alignment = Alignment(wrap_text=True, vertical="center")
@@ -8405,21 +8418,11 @@ Yellow is the only place they type. White cells follow. A pink cell is a result 
             f"Total annual levy agreed **{money(_approved_now)}** ({money(_approved_now / 12)} a month).\n\n"
             f"Agreed increase **{money(_agree_up)}** ({_agree_pct:+.1f}%)."
         )
-        _claims_off = sum(abs(float(r.get("yearly") or 0)) for r in total_expense_recoveries(st.session_state))
+        _claims_off = sum(claim_off_amount(r) for r in total_expense_recoveries(st.session_state))
         if _claims_off > 0.5:
             st.caption(
                 f"Insurance claims not split by job: {money(_claims_off)}. "
-                "That comes off the expense total in this levy. The supplier lines stay as billed."
-            )
-        _claims_actual_only = [
-            r for r in (st.session_state.sections.get("recoveries_other") or [])
-            if is_total_expense_claim(r.get("claim_against") or "")
-            and abs(float(r.get("yearly") or 0)) < 0.5
-            and abs(float(r.get("actual") or 0)) > 0.5
-        ]
-        if _claims_actual_only:
-            st.warning(
-                "A claim is on Actual only. Next year’s levy does not change until you type that rand in Budgeted yearly and Save."
+                "That comes off the expense total in this levy. If Budgeted yearly is 0, the Actual received is used. The supplier lines stay as billed."
             )
         if _mode == "hold":
             stay = levy_stay_amount(st.session_state)
