@@ -1136,6 +1136,8 @@ def reserve_contribution(state: dict) -> float:
         return prev_admin_contributions(state) * 0.15
     if mode == "pct25":
         return prev_admin_contributions(state) * 0.25
+    if mode == "pct":
+        return prev_admin_contributions(state) * float(state.get("reserve_pct") or 0) / 100.0
     if mode == "rm100":
         return rm_budget(state)
     return float(state.get("reserve_amount") or 0)
@@ -3960,14 +3962,8 @@ def generate_excel(state: dict) -> BytesIO:
                 cell.border = THIN
                 cell.number_format = MONEY
                 cell.font = Font(name="Calibri", size=10)
-            elif fam == "reserve" and state.get("reserve_mode") in ("pct15", "15pct", "legal") and levy_rows.get("ordinary"):
-                months = max(1, int(state.get("actual_months") or 12))
-                scale = f"*12/{months}" if months < 12 else ""
-                fml(ws.cell(r, 6), f"0.15*D{levy_rows['ordinary']}{scale}")
-            elif fam == "reserve" and state.get("reserve_mode") == "pct25" and levy_rows.get("ordinary"):
-                months = max(1, int(state.get("actual_months") or 12))
-                scale = f"*12/{months}" if months < 12 else ""
-                fml(ws.cell(r, 6), f"0.25*D{levy_rows['ordinary']}{scale}")
+            elif fam == "reserve" and state.get("reserve_mode") in ("pct15", "15pct", "legal", "pct25", "pct") and levy_rows.get("ordinary"):
+                fml(ws.cell(r, 6), "RESERVE!D8*12")
             elif fam == "reserve" and state.get("reserve_mode") == "rm100":
                 inp(ws.cell(r, 6), float(reserve_contribution(state) or y or 0), MONEY)
             elif fam in ("boathouse", "boatport"):
@@ -4350,7 +4346,7 @@ def generate_excel(state: dict) -> BytesIO:
     if next_reserve_rows:
         bits += f"-({yes_sum(next_reserve_rows)})"
     if reserve_inside_levy(state):
-        bits += "+RESERVE!C8"
+        bits += "+RESERVE!D8*12"
     claim_line = None
     if total_claim_rows:
         bar("CLAIMS OFF THE EXPENSE TOTAL")
@@ -4453,7 +4449,7 @@ def generate_excel(state: dict) -> BytesIO:
             ws["B5"].alignment = Alignment(horizontal="center", vertical="center")
             pct = ws["F5"]
             if reserve_inside_levy(state):
-                pct.value = '=IF(OrdinaryActual=0,"",(F11-MIN(RESERVE!C8,MAX(0,F11-(F8-RESERVE!C8)))-OrdinaryActual)/OrdinaryActual)'
+                pct.value = '=IF(OrdinaryActual=0,"",(F11-MIN(RESERVE!D8*12,MAX(0,F11-(F8-RESERVE!D8*12)))-OrdinaryActual)/OrdinaryActual)'
             elif _mode == "pct":
                 pct.value = "=F10"
             else:
@@ -4971,14 +4967,37 @@ def generate_excel(state: dict) -> BytesIO:
     res["C7"].alignment = Alignment(horizontal="right")
     fml(res["D7"], "C7/12")
     res["E7"] = "What owners paid into the reserve in the actual year. Locked. Change it on the Reserve fund tab."
-    res["B8"] = "Agreed reserve — type the rand"
-    inp(res["C8"], float(reserve_contribution(state) or 0), MONEY)
-    fml(res["D8"], "C8/12", "C6EFCE")
-    res["E8"] = (
-        "The only yellow cell in this block. Type the reserve for the year, in rands. Not a %. It does not change the ordinary levy. The PQ follows this cell."
-        if not reserve_inside_levy(state) else
-        "The only yellow cell in this block. Type the reserve for the year, in rands. Not a %. This rand is inside the one levy. The PQ still shows the two parts."
-    )
+    _reserve_mode = state.get("reserve_mode") or "amount"
+    _reserve_is_pct = _reserve_mode in ("pct15", "15pct", "legal", "pct25", "pct")
+    if _reserve_is_pct:
+        if _reserve_mode == "pct25":
+            _reserve_rate = 0.25
+        elif _reserve_mode == "pct":
+            _reserve_rate = float(state.get("reserve_pct") or 0) / 100.0
+        else:
+            _reserve_rate = 0.15
+        _months = max(1, int(state.get("actual_months") or 12))
+        _scale = f"*12/{_months}" if _months < 12 else ""
+        res_pct.value = "=C8"
+        res["E5"] = "This is the agreed %. It is a % of last year’s ordinary levy. The rand follows it."
+    res["B8"] = "Agreed reserve — type the %" if _reserve_is_pct else "Agreed reserve — type the rand"
+    if _reserve_is_pct:
+        inp(res["C8"], _reserve_rate, "0.0%")
+        res["C8"].font = Font(name="Calibri", color=BLUE, size=18)
+        fml(res["D8"], f"IF(OrdinaryActual=0,0,OrdinaryActual*C8{_scale}/12)", "C6EFCE")
+        res["E8"] = (
+            "Type the agreed %. 15% means 15% of last year’s ordinary levy. The rand follows this %. The monthly column is that rand."
+            if not reserve_inside_levy(state) else
+            "Type the agreed %. 15% means 15% of last year’s ordinary levy. That rand is inside the one levy. The PQ still shows the two parts."
+        )
+    else:
+        inp(res["C8"], float(reserve_contribution(state) or 0), MONEY)
+        fml(res["D8"], "C8/12", "C6EFCE")
+        res["E8"] = (
+            "The only yellow cell in this block. Type the reserve for the year, in rands. Not a %. It does not change the ordinary levy. The PQ follows this cell."
+            if not reserve_inside_levy(state) else
+            "The only yellow cell in this block. Type the reserve for the year, in rands. Not a %. This rand is inside the one levy. The PQ still shows the two parts."
+        )
     for note_row in (7, 8):
         res.cell(note_row, 5).font = Font(italic=True, size=9, color="1F4E79")
         res.cell(note_row, 5).alignment = Alignment(wrap_text=True, vertical="center")
@@ -4998,7 +5017,7 @@ def generate_excel(state: dict) -> BytesIO:
     res["E10"] = "First day of the actual year. Locked. Not the year-end closing, and not today's balance. Change it on the Reserve fund tab."
     res["B11"] = "Reserve contributions"
     fml(res["C11"], "C7")
-    fml(res["D11"], "C8")
+    fml(res["D11"], "D8*12")
     res["E11"] = "The actual year follows last year’s contribution above. The budget year is the agreed reserve. Not under Levy Income."
     res["B12"] = "Interest received"
     if interest_rows:
@@ -5260,6 +5279,7 @@ def generate_excel(state: dict) -> BytesIO:
         "insurance_bill_yearly": float(state.get("insurance_bill_yearly") or 0),
         "auto_csos": bool(state.get("auto_csos", True)),
         "reserve_mode": state.get("reserve_mode") or "amount",
+        "reserve_pct": float(state.get("reserve_pct") or 0),
         "reserve_amount": float(state.get("reserve_amount") or 0),
         "reserve_balance": float(state.get("reserve_balance") or 0),
         "scheme_type": state.get("scheme_type") or "bc",
@@ -5703,7 +5723,19 @@ def _read_meeting_from_sheet(wb, data: dict) -> None:
                             it["actual"] = abs(float(got))
             if label.startswith("Agreed reserve"):
                 got = res.cell(r, 3).value
-                if isinstance(got, (int, float)):
+                fmt = str(res.cell(r, 3).number_format or "")
+                if isinstance(got, (int, float)) and ("%" in label or "%" in fmt):
+                    pct = float(got)
+                    if abs(pct) <= 2:
+                        pct *= 100.0
+                    if abs(pct - 15) < 0.05:
+                        data["reserve_mode"] = "pct15"
+                    elif abs(pct - 25) < 0.05:
+                        data["reserve_mode"] = "pct25"
+                    else:
+                        data["reserve_mode"] = "pct"
+                        data["reserve_pct"] = pct
+                elif isinstance(got, (int, float)):
                     data["reserve_mode"] = "amount"
                     data["reserve_amount"] = abs(float(got))
             if label.startswith("Opening reserve"):
@@ -5930,6 +5962,7 @@ def init():
     ss.setdefault("complex_name", "")
     ss.setdefault("fin_year", "01-03-2026 / 28-02-2027")
     ss.setdefault("reserve_mode", "amount")
+    ss.setdefault("reserve_pct", 15.0)
     ss.setdefault("reserve_amount", 0.0)
     ss.setdefault("reserve_balance", 0.0)
     ss.setdefault("scheme_type", "bc")
@@ -7287,7 +7320,7 @@ def pr_slides(pack: dict) -> list:
             [
                 {"where": "Last year’s contribution", "do": "Locked. Hands off.", "why": "What owners paid into the jar in the actual year. Change it on the Reserve fund tab, not here."},
                 {"where": "Opening reserve balance", "do": "Locked. The first morning of that year.", "why": "Not the year-end closing, and not today's bank app. Change it on the Reserve fund tab."},
-                {"where": "Agreed reserve — type the rand", "do": "Yellow. The only pen on this page.", "why": "The reserve for the whole year, in rands. Not a percentage. " + reserve_where},
+                {"where": "Agreed reserve", "do": "Yellow. The only pen on this page.", "why": "If the meeting chose a %, this cell is that % of last year’s ordinary levy. Otherwise it is the rand. " + reserve_where},
                 {"where": "Reserve increase", "do": "Above the meeting block. White.", "why": "This year’s jar compared with last year’s contribution. This page only. Not added to the ordinary levy percentage."},
             ],
             pic="split",
@@ -8064,7 +8097,7 @@ def main():
                     st.session_state.ymp = data["ymp"]
                 for k in (
                     "has_master_hoa", "insurance_mode", "insurance_bill_yearly", "auto_csos",
-                    "reserve_mode", "reserve_amount", "reserve_balance", "reserve_bill", "scheme_type", "special_in_ordinary",
+                    "reserve_mode", "reserve_pct", "reserve_amount", "reserve_balance", "reserve_bill", "scheme_type", "special_in_ordinary",
                     "current_monthly_levy", "actual_months", "tax_auto",
                     "levy_approve_mode", "levy_approved_pct", "levy_approved_amount",
                     "deck_copy", "facilities", "muni_paid_by_reserve",
@@ -8380,7 +8413,7 @@ The meeting block is at the top of **BUDGET**.
 - **Required Increase in Levies** is the rand the costs need above last year’s ordinary levy. It is not compared with the current monthly levy. The % is not on the sheet unless you ticked **Show the levy increase % at the top**. If the costs need 5.5% more than last year, that tick shows 5.5%. There is no second %.
 - **Agreed increase** is yellow. If you chose a %, this cell is that % (type 10% for 10%). Otherwise it is the rand. Type **0** to charge the same as last year’s ordinary levy. That is not a decrease.
 - **Total Annual Levy for the Complex** and the pink line under it calculate. The note says **Above zero means costs remain higher**. It is not added again.
-- **Agreed reserve** is yellow, on the **RESERVE** sheet. Type the reserve contribution in rands. It is not on the normal budget and not a line under Levy Income. Changing it does not change the ordinary levy, unless you chose **Added into the ordinary levy**. Then that rand is inside the one levy, and the PQ still shows the two parts.
+- **Agreed reserve** is yellow, on the **RESERVE** sheet. If you chose a %, this cell is that % of last year’s ordinary levy. Otherwise type the rand. It is not on the normal budget and not a line under Levy Income.
 
 Yellow cells can be typed without a password. White cells are locked. Pink is a result to check, not a second charge. Green is the monthly levy the meeting approved. To unlock a white cell: Review, Unprotect Sheet, password **domus**. If Excel offered to repair the file, do not use that copy. Download a fresh one.
 
@@ -8916,16 +8949,17 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         mode_now = st.session_state.get("reserve_mode") or "amount"
         if mode_now in ("15pct", "legal"):
             mode_now = "pct15"
-        if mode_now not in ("amount", "pct15", "pct25", "rm100"):
+        if mode_now not in ("amount", "pct15", "pct25", "pct", "rm100"):
             mode_now = "amount"
         st.session_state.reserve_mode = st.radio(
             "This year’s contribution",
-            ["amount", "pct15", "pct25", "rm100"],
-            index=["amount", "pct15", "pct25", "rm100"].index(mode_now),
+            ["amount", "pct15", "pct25", "pct", "rm100"],
+            index=["amount", "pct15", "pct25", "pct", "rm100"].index(mode_now),
             format_func=lambda x: {
                 "amount": "Own amount",
                 "pct15": "15% of last year’s ordinary levy",
                 "pct25": "25% of last year’s ordinary levy",
+                "pct": "A % of last year’s ordinary levy",
                 "rm100": "100% of this year’s Repairs and Maintenance",
             }[x],
         )
@@ -8936,8 +8970,14 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 step=1000.0,
                 min_value=0.0,
             )
+        elif st.session_state.reserve_mode == "pct":
+            st.session_state.reserve_pct = st.number_input(
+                "Agreed % (type 15 for 15%)",
+                value=float(st.session_state.get("reserve_pct") or 15),
+                step=0.5,
+            )
         box_help("contrib")
-        if st.session_state.reserve_mode in ("pct15", "pct25") and prev_admin_contributions(st.session_state) < 1:
+        if st.session_state.reserve_mode in ("pct15", "pct25", "pct") and prev_admin_contributions(st.session_state) < 1:
             st.warning("Put last year’s ordinary levy in the Actual column on Income. 15% and 25% use that figure.")
         contrib = reserve_contribution(st.session_state)
         st.caption(f"This year’s contribution: {money(contrib)} ({money(contrib / 12)} a month).")
