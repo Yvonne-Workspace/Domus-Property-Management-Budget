@@ -3479,6 +3479,11 @@ def stamp_calculated_values(bio: BytesIO) -> BytesIO:
                     return total
                 if fn == "N":
                     return num(args[0] if args else 0)
+                if fn == "ABS":
+                    return abs(num(args[0] if args else 0))
+                if fn == "ROUND":
+                    digits = int(num(args[1] if len(args) > 1 else 0))
+                    return round(num(args[0] if args else 0), digits)
                 if fn in ("MAX", "MIN"):
                     flat = []
                     for arg in args:
