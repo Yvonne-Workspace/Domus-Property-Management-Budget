@@ -557,6 +557,14 @@ def other_income_yearly(state: dict) -> float:
     return sum(max(0.0, float(r.get("yearly") or 0)) for r in (state.get("sections") or {}).get("other") or [])
 
 
+def is_tax_account(desc: str) -> bool:
+    """A real tax line. The levy explanation mentions tax, and must not become a cost."""
+    d = (desc or "").strip().lower()
+    if not d or d.startswith("ordinary lev") or "minus income" in d or len(d) > 80:
+        return False
+    return bool(re.search(r"\b(income tax|taxation|tax payable|tax expense)\b", d))
+
+
 def calculated_tax(state: dict) -> float:
     """First R50,000 of other income is free. The rest at 27%. Levies are not included."""
     return estimate_income_tax(state)[1]
@@ -857,8 +865,9 @@ def municipal_in_levy(state: dict) -> float:
 def ordinary_total(state: dict) -> float:
     s = state["sections"]
     total = municipal_in_levy(state)
-    for key in ("rm", "personnel", "tax", "expenditure", "projects"):
+    for key in ("rm", "personnel", "expenditure", "projects"):
         total += sum(line_in_levy(state, r) for r in (s.get(key) or []))
+    total += sum(line_in_levy(state, r) for r in (s.get("tax") or []) if is_tax_account(r.get("desc") or ""))
     if state.get("special_in_ordinary"):
         total += sum_net(s["special"])
     if reserve_inside_levy(state):
@@ -1185,6 +1194,7 @@ def apply_levy_lines(state: dict) -> None:
                 typed = y
                 state["insurance_bill_yearly"] = y
         state["sections"]["levy"] = kept
+    state["sections"]["tax"] = [r for r in (state["sections"].get("tax") or []) if is_tax_account(r.get("desc") or "")]
     if state.get("tax_auto", True):
         tax = calculated_tax(state)
         lines = state["sections"].get("tax") or []
