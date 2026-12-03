@@ -383,8 +383,35 @@ def _link_key(s: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+TOTAL_EXPENSE_CLAIM = "Budgeted yearly — total expenses"
+
+
+def is_total_expense_claim(name: str) -> bool:
+    n = norm(name)
+    return n in (
+        norm(TOTAL_EXPENSE_CLAIM),
+        "budgeted yearly total expenses",
+        "total expenses",
+        "total expense",
+    )
+
+
+def total_expense_recoveries(state: dict) -> list:
+    """Recoveries that come off the whole expense total in the levy, not one line."""
+    out = []
+    for r in (state.get("sections") or {}).get("recoveries_other") or []:
+        if not is_total_expense_claim(r.get("claim_against") or ""):
+            continue
+        if abs(float(r.get("yearly") or 0)) < 0.5:
+            continue
+        out.append(r)
+    return out
+
+
 def claims_for_cost(state: dict, desc: str) -> list:
     """Recovery-income lines that pay this cost. A close name still counts."""
+    if is_total_expense_claim(desc):
+        return []
     target = _link_key(desc)
     if not target:
         return []
@@ -392,7 +419,7 @@ def claims_for_cost(state: dict, desc: str) -> list:
     loose = []
     for r in (state.get("sections") or {}).get("recoveries_other") or []:
         against = (r.get("claim_against") or "").strip()
-        if not against:
+        if not against or is_total_expense_claim(against):
             continue
         if _link_key(against) == target:
             exact.append(r)
@@ -829,6 +856,7 @@ def ordinary_total(state: dict) -> float:
     if reserve_inside_levy(state):
         total += reserve_contribution(state)
     total -= income_used(state)
+    total -= sum(abs(float(r.get("yearly") or 0)) for r in total_expense_recoveries(state))
     return max(0.0, total)
 
 
@@ -3780,6 +3808,7 @@ def generate_excel(state: dict) -> BytesIO:
     levy_comp_rows = []
     levy_buckets = {"expenditure": [], "rm": [], "personnel": [], "tax": [], "special": [], "projects": []}
     cover_pending = []
+    total_claim_rows = []
     recovery_excel_rows = {}
     reserve_from_rows = []
     muni_from_rows = []
@@ -3790,7 +3819,7 @@ def generate_excel(state: dict) -> BytesIO:
 
     def write(items, recovery_as_income=False, in_levy=False, owner_box=False, levy_tick=False, claim_col=False, reserve_col=False, mains=None, l_rows=None, no_pct=False, track_interest=False):
         """Old pack formulas: F = D*(1+E), G = F/12. Recoveries shown as positive income when asked."""
-        nonlocal r, reserve_mark_rows, cover_pending, recovery_excel_rows, reserve_from_rows, muni_from_rows, interest_rows, block_last
+        nonlocal r, reserve_mark_rows, cover_pending, recovery_excel_rows, reserve_from_rows, muni_from_rows, interest_rows, block_last, total_claim_rows
         covered = set()
         for it in items or []:
             parent = str(it.get("desc") or "").strip()
@@ -3847,6 +3876,8 @@ def generate_excel(state: dict) -> BytesIO:
             named_rows[desc] = r
             if claim_col:
                 recovery_excel_rows[desc] = r
+                if is_total_expense_claim(it.get("claim_against") or ""):
+                    total_claim_rows.append(r)
             if mains is not None:
                 mains.append(r)
             if reserve_col:
@@ -4265,8 +4296,10 @@ def generate_excel(state: dict) -> BytesIO:
         bits += f"-({yes_sum(reserve_mark_rows)})"
     if reserve_inside_levy(state):
         bits += "+RESERVE!C8"
+    if total_claim_rows:
+        bits += "-(" + "+".join(f"N(F{n})" for n in total_claim_rows) + ")"
     bar("ORDINARY LEVY (what we charge)")
-    levy_words = "Ordinary levies = net municipal + expenditure + repairs + personnel + tax + special projects, minus income marked Yes, minus the rand funded by the reserve, minus fixed monthly charges the owners pay on the invoice. Special projects are work that must be done now. They are in the levy. They are not the reserve and not the 10-year plan. A special levy set to Municipal is already taken off the city bill."
+    levy_words = "Ordinary levies = net municipal + expenditure + repairs + personnel + tax + special projects, minus income marked Yes, minus the rand funded by the reserve, minus fixed monthly charges the owners pay on the invoice. A recovery set to Budgeted yearly — total expenses comes off that expense total once. The expense lines stay the supplier bills. Special projects are work that must be done now. They are in the levy. They are not the reserve and not the 10-year plan. A special levy set to Municipal is already taken off the city bill."
     if reserve_inside_levy(state):
         levy_words += " The agreed reserve on the RESERVE sheet is included in this levy. It is not a line under Levy Income."
     label = ws.cell(r, 2, "Ordinary levy")
@@ -5943,7 +5976,7 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
         hidden_reserve = [it for it in items if family(it.get("desc") or "") == "reserve"]
         items = [it for it in items if family(it.get("desc") or "") != "reserve"]
     claim_map = claims_against(st.session_state) if key in ("expenditure", "rm") else None
-    cost_names = ["— none —"]
+    cost_names = ["— none —", TOTAL_EXPENSE_CLAIM]
     if claims:
         for sec in ("expenditure", "rm"):
             for it in st.session_state.sections.get(sec) or []:
@@ -6126,7 +6159,10 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
                 bit = r.get("desc") or ""
                 if act > 0.5:
                     bit += f" actual {money(act)} comes off {r.get('claim_against')} this year"
-                if y > 0.5:
+                if is_total_expense_claim(r.get("claim_against") or ""):
+                    if y > 0.5:
+                        bit += f"; budget {money(y)} comes off the expense total in the levy"
+                elif y > 0.5:
                     bit += f"; budget {money(y)} comes out of the levy once" if act > 0.5 else f" budget {money(y)} comes out of the levy"
                 bits.append(bit)
             st.caption(" · ".join(bits))
@@ -8396,7 +8432,9 @@ Yellow is the only place they type. White cells follow. A pink cell is a result 
             "Legal fees recovered and a repair invoiced to an owner also go here. "
             "The cost stays on Expenditure. Do not set it to 0. "
             "Type the amount, pick Comes off this cost, then Save. "
-            "This line matches the books. Fixed monthly charges is what comes off the levy.",
+            "If you know the job, pick that expense. "
+            "If you only have the insurance money and not the split, pick Budgeted yearly — total expenses. "
+            "That budgeted yearly comes off the expense total in the next levy. The expense lines stay the supplier bills.",
             claims=True,
         )
         st.divider()
