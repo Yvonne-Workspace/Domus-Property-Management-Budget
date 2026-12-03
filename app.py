@@ -4300,8 +4300,23 @@ def generate_excel(state: dict) -> BytesIO:
         bits += f"-({yes_sum(reserve_mark_rows)})"
     if reserve_inside_levy(state):
         bits += "+RESERVE!C8"
+    claim_line = None
     if total_claim_rows:
-        bits += "-(" + "+".join(f"N(F{n})" for n in total_claim_rows) + ")"
+        bar("CLAIMS OFF THE EXPENSE TOTAL")
+        ws.cell(r, 2, "Less: insurance claims not split by job").font = Font(name="Calibri", bold=True, size=11)
+        fml(ws.cell(r, 6), "-(" + "+".join(f"N(F{n})" for n in total_claim_rows) + ")", TOTAL)
+        fml(ws.cell(r, 7), f"F{r}/12", TOTAL)
+        claim_note = ws.cell(
+            r, 8,
+            "The complex paid the suppliers. The insurance paid this back, but did not say which job. "
+            "This amount comes off the total expenses in next year’s levy, once. The supplier bills above stay as they are.",
+        )
+        claim_note.font = Font(name="Calibri", italic=True, size=9, color=NAVY)
+        claim_note.alignment = Alignment(wrap_text=True, vertical="center")
+        ws.row_dimensions[r].height = 48
+        claim_line = r
+        r += 2
+        bits += f"+F{claim_line}"
     bar("ORDINARY LEVY (what we charge)")
     levy_words = "Ordinary levies = net municipal + expenditure + repairs + personnel + tax + special projects, minus income marked Yes, minus the rand funded by the reserve, minus fixed monthly charges the owners pay on the invoice. A recovery set to Budgeted yearly — total expenses comes off that expense total once. The expense lines stay the supplier bills. Special projects are work that must be done now. They are in the levy. They are not the reserve and not the 10-year plan. A special levy set to Municipal is already taken off the city bill."
     if reserve_inside_levy(state):
@@ -8390,6 +8405,22 @@ Yellow is the only place they type. White cells follow. A pink cell is a result 
             f"Total annual levy agreed **{money(_approved_now)}** ({money(_approved_now / 12)} a month).\n\n"
             f"Agreed increase **{money(_agree_up)}** ({_agree_pct:+.1f}%)."
         )
+        _claims_off = sum(abs(float(r.get("yearly") or 0)) for r in total_expense_recoveries(st.session_state))
+        if _claims_off > 0.5:
+            st.caption(
+                f"Insurance claims not split by job: {money(_claims_off)}. "
+                "That comes off the expense total in this levy. The supplier lines stay as billed."
+            )
+        _claims_actual_only = [
+            r for r in (st.session_state.sections.get("recoveries_other") or [])
+            if is_total_expense_claim(r.get("claim_against") or "")
+            and abs(float(r.get("yearly") or 0)) < 0.5
+            and abs(float(r.get("actual") or 0)) > 0.5
+        ]
+        if _claims_actual_only:
+            st.warning(
+                "A claim is on Actual only. Next year’s levy does not change until you type that rand in Budgeted yearly and Save."
+            )
         if _mode == "hold":
             stay = levy_stay_amount(st.session_state)
             if stay > 0.5:
