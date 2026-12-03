@@ -1129,15 +1129,23 @@ def bc_reserve_rule(state: dict) -> dict:
     return {"band": "none", "minimum": 0.0, "ratio": ratio, "prev": prev, "rm": rm, "admin": admin}
 
 
+def last_reserve_paid(state: dict) -> float:
+    """What owners paid into the reserve last year."""
+    for r in (state.get("sections") or {}).get("levy") or []:
+        if family(r.get("desc") or "") == "reserve":
+            return abs(float(r.get("actual") or 0))
+    return 0.0
+
+
 def reserve_contribution(state: dict) -> float:
-    """Same four choices for a body corporate and an HOA. The Act does not force the choice."""
+    """Own amount, a % of last year’s reserve, or this year’s repairs."""
     mode = state.get("reserve_mode") or "amount"
     if mode in ("pct15", "15pct", "legal"):
-        return prev_admin_contributions(state) * 0.15
+        return last_reserve_paid(state) * 0.15
     if mode == "pct25":
-        return prev_admin_contributions(state) * 0.25
+        return last_reserve_paid(state) * 0.25
     if mode == "pct":
-        return prev_admin_contributions(state) * float(state.get("reserve_pct") or 0) / 100.0
+        return last_reserve_paid(state) * float(state.get("reserve_pct") or 0) / 100.0
     if mode == "rm100":
         return rm_budget(state)
     return float(state.get("reserve_amount") or 0)
@@ -4976,19 +4984,17 @@ def generate_excel(state: dict) -> BytesIO:
             _reserve_rate = float(state.get("reserve_pct") or 0) / 100.0
         else:
             _reserve_rate = 0.15
-        _months = max(1, int(state.get("actual_months") or 12))
-        _scale = f"*12/{_months}" if _months < 12 else ""
         res_pct.value = "=C8"
-        res["E5"] = "This is the agreed %. It is a % of last year’s ordinary levy. The rand follows it."
+        res["E5"] = "This is the agreed %. It is a % of last year’s reserve contribution. The rand follows it."
     res["B8"] = "Agreed reserve — type the %" if _reserve_is_pct else "Agreed reserve — type the rand"
     if _reserve_is_pct:
         inp(res["C8"], _reserve_rate, "0.0%")
         res["C8"].font = Font(name="Calibri", color=BLUE, size=18)
-        fml(res["D8"], f"IF(OrdinaryActual=0,0,OrdinaryActual*C8{_scale}/12)", "C6EFCE")
+        fml(res["D8"], "IF(C7=0,0,C7*C8/12)", "C6EFCE")
         res["E8"] = (
-            "Type the agreed %. 15% means 15% of last year’s ordinary levy. The rand follows this %. The monthly column is that rand."
+            "Type the agreed %. 10% means 10% of last year’s reserve contribution. The rand follows this %. The monthly column is that rand."
             if not reserve_inside_levy(state) else
-            "Type the agreed %. 15% means 15% of last year’s ordinary levy. That rand is inside the one levy. The PQ still shows the two parts."
+            "Type the agreed %. 10% means 10% of last year’s reserve contribution. That rand is inside the one levy. The PQ still shows the two parts."
         )
     else:
         inp(res["C8"], float(reserve_contribution(state) or 0), MONEY)
@@ -5728,13 +5734,8 @@ def _read_meeting_from_sheet(wb, data: dict) -> None:
                     pct = float(got)
                     if abs(pct) <= 2:
                         pct *= 100.0
-                    if abs(pct - 15) < 0.05:
-                        data["reserve_mode"] = "pct15"
-                    elif abs(pct - 25) < 0.05:
-                        data["reserve_mode"] = "pct25"
-                    else:
-                        data["reserve_mode"] = "pct"
-                        data["reserve_pct"] = pct
+                    data["reserve_mode"] = "pct"
+                    data["reserve_pct"] = pct
                 elif isinstance(got, (int, float)):
                     data["reserve_mode"] = "amount"
                     data["reserve_amount"] = abs(float(got))
@@ -8947,19 +8948,23 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             line["edit_mode"] = "yearly"
             line["reduces_levy"] = False
         mode_now = st.session_state.get("reserve_mode") or "amount"
-        if mode_now in ("15pct", "legal"):
-            mode_now = "pct15"
-        if mode_now not in ("amount", "pct15", "pct25", "pct", "rm100"):
+        if mode_now in ("15pct", "legal", "pct15"):
+            if float(st.session_state.get("reserve_pct") or 0) < 0.5:
+                st.session_state.reserve_pct = 15.0
+            mode_now = "pct"
+        elif mode_now == "pct25":
+            if float(st.session_state.get("reserve_pct") or 0) < 0.5:
+                st.session_state.reserve_pct = 25.0
+            mode_now = "pct"
+        if mode_now not in ("amount", "pct", "rm100"):
             mode_now = "amount"
         st.session_state.reserve_mode = st.radio(
             "This year’s contribution",
-            ["amount", "pct15", "pct25", "pct", "rm100"],
-            index=["amount", "pct15", "pct25", "pct", "rm100"].index(mode_now),
+            ["amount", "pct", "rm100"],
+            index=["amount", "pct", "rm100"].index(mode_now),
             format_func=lambda x: {
                 "amount": "Own amount",
-                "pct15": "15% of last year’s ordinary levy",
-                "pct25": "25% of last year’s ordinary levy",
-                "pct": "A % of last year’s ordinary levy",
+                "pct": "A % of last year’s Reserve Fund",
                 "rm100": "100% of this year’s Repairs and Maintenance",
             }[x],
         )
@@ -8972,13 +8977,14 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             )
         elif st.session_state.reserve_mode == "pct":
             st.session_state.reserve_pct = st.number_input(
-                "Agreed % (type 15 for 15%)",
-                value=float(st.session_state.get("reserve_pct") or 15),
+                "Agreed % (type 10 for 10%)",
+                value=float(st.session_state.get("reserve_pct") or 10),
                 step=0.5,
+                help="10 means 10% of what owners paid into the reserve last year.",
             )
         box_help("contrib")
-        if st.session_state.reserve_mode in ("pct15", "pct25", "pct") and prev_admin_contributions(st.session_state) < 1:
-            st.warning("Put last year’s ordinary levy in the Actual column on Income. 15% and 25% use that figure.")
+        if st.session_state.reserve_mode == "pct" and last_reserve_paid(st.session_state) < 1:
+            st.warning("Type what owners paid into the reserve last year. The % uses that figure.")
         contrib = reserve_contribution(st.session_state)
         st.caption(f"This year’s contribution: {money(contrib)} ({money(contrib / 12)} a month).")
         if st.session_state.scheme_type == "hoa":
