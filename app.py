@@ -4010,6 +4010,10 @@ def generate_excel(state: dict) -> BytesIO:
                     note = f"{note} | {extra}".strip(" |") if note else extra
             if claim_col:
                 inp(ws.cell(r, 9), it.get("claim_against") or "")
+                if is_total_expense_claim(it.get("claim_against") or ""):
+                    extra = "The complex paid the suppliers. The insurance paid this back, but did not say which job. This amount comes off the total expenses in next year’s levy, once. The supplier bills stay as they are."
+                    if extra not in note:
+                        note = f"{note} | {extra}".strip(" |") if note else extra
             if reserve_col:
                 inp(ws.cell(r, 10), funded_by_reserve(state, it), MONEY)
                 if funded_by_reserve(state, it) > 0.5:
