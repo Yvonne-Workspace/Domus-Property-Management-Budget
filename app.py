@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import html
 import json
 import os
@@ -935,6 +936,182 @@ def ordinary_change_rate(state: dict) -> float:
     if base > 0.5:
         return approved_ordinary(state) / base - 1.0
     return 0.0
+
+
+def _set_line_yearly(line: dict, new_yearly: float) -> None:
+    """Set a budget, and keep a breakdown adding up to the same rand."""
+    new_yearly = round(max(0.0, float(new_yearly)), 2)
+    parts = [s for s in (line.get("subs") or []) if str(s.get("desc") or "").strip()]
+    if parts:
+        old = sum(float(s.get("yearly") or 0) for s in parts)
+        if old > 0.5:
+            running = 0.0
+            for i, part in enumerate(parts):
+                if i == len(parts) - 1:
+                    part["yearly"] = round(new_yearly - running, 2)
+                else:
+                    part["yearly"] = round(float(part.get("yearly") or 0) / old * new_yearly, 2)
+                    running += part["yearly"]
+        else:
+            parts[0]["yearly"] = new_yearly
+            for part in parts[1:]:
+                part["yearly"] = 0.0
+        new_yearly = round(sum(float(s.get("yearly") or 0) for s in parts), 2)
+    line["yearly"] = new_yearly
+    actual = abs(float(line.get("actual") or 0))
+    line["pct"] = 0.0 if actual < 0.5 else (new_yearly / actual) * 100.0 - 100.0
+    line["edit_mode"] = "amount"
+
+
+def meeting_balance_copy(state: dict, mode: str, pct: float = 0.0, amount: float = 0.0) -> tuple[dict, dict]:
+    """A copy for WeConnectU. The levy matches the meeting. Only repairs move. The original is not touched."""
+    skip = {"xlsx", "meeting_xlsx"}
+    raw = {k: state[k] for k in state.keys() if not str(k).startswith("_") and k not in skip}
+    copy_state = copy.deepcopy(raw)
+    copy_state["levy_approve_mode"] = mode if mode in ("costs", "hold", "pct", "amount") else "costs"
+    copy_state["levy_approved_pct"] = float(pct or 0)
+    copy_state["levy_approved_amount"] = float(amount or 0)
+    apply_levy_lines(copy_state)
+    lines = [r for r in (copy_state.get("sections") or {}).get("rm") or [] if str(r.get("desc") or "").strip()]
+    before = {id(r): round(float(r.get("yearly") or 0), 2) for r in lines}
+    costs = round(ordinary_total(copy_state), 2)
+    agreed = round(approved_ordinary(copy_state), 2)
+    gap = round(costs - agreed, 2)
+    if abs(gap) >= 0.5 and copy_state["levy_approve_mode"] != "costs":
+        if gap > 0:
+            adjustable = [r for r in lines if line_in_levy(copy_state, r) > 0.5]
+            pool = sum(line_in_levy(copy_state, r) for r in adjustable)
+            left = min(gap, pool)
+            take = left
+            for i, r in enumerate(adjustable):
+                room = line_in_levy(copy_state, r)
+                share = left if i == len(adjustable) - 1 else min(room, round(take * room / pool, 2) if pool else 0)
+                share = min(max(0.0, share), room, left)
+                _set_line_yearly(r, float(r.get("yearly") or 0) - share)
+                left = round(left - share, 2)
+        else:
+            extra = round(-gap, 2)
+            targets = [r for r in lines if not skip_from_ordinary(r, copy_state)] or lines[:1]
+            if not targets:
+                added = row("Repairs — meeting balance", "Added so the levy matches what the meeting agreed.")
+                copy_state["sections"].setdefault("rm", []).append(added)
+                targets = [added]
+                before[id(added)] = 0.0
+            base = sum(max(0.0, float(r.get("yearly") or 0)) for r in targets)
+            left = extra
+            if base < 0.5:
+                _set_line_yearly(targets[0], float(targets[0].get("yearly") or 0) + extra)
+            else:
+                for i, r in enumerate(targets):
+                    y = max(0.0, float(r.get("yearly") or 0))
+                    share = left if i == len(targets) - 1 else round(extra * y / base, 2)
+                    share = min(share, left)
+                    _set_line_yearly(r, y + share)
+                    left = round(left - share, 2)
+        for _ in range(4):
+            drift = round(ordinary_total(copy_state) - agreed, 2)
+            if abs(drift) < 0.5:
+                break
+            host = None
+            for r in (copy_state.get("sections") or {}).get("rm") or []:
+                if drift > 0 and line_in_levy(copy_state, r) + 0.01 >= drift:
+                    host = r
+                    break
+                if drift < 0 and not skip_from_ordinary(r, copy_state):
+                    host = r
+                    break
+            if host is None:
+                break
+            _set_line_yearly(host, float(host.get("yearly") or 0) - drift)
+    for r in (copy_state.get("sections") or {}).get("levy") or []:
+        if family(r.get("desc") or "") == "ordinary":
+            r["yearly"] = round(approved_ordinary(copy_state), 2)
+            a = float(r.get("actual") or 0)
+            r["pct"] = 0.0 if a < 0.5 else (float(r["yearly"]) / a) * 100.0 - 100.0
+    moved = []
+    for r in (copy_state.get("sections") or {}).get("rm") or []:
+        old_y = before.get(id(r), 0.0)
+        new_y = round(float(r.get("yearly") or 0), 2)
+        if abs(new_y - old_y) < 0.01:
+            continue
+        extra = "After the meeting: this repair moved so the levy matches what was agreed. The working budget was not changed."
+        note = str(r.get("note") or "")
+        if extra not in note:
+            r["note"] = f"{note} | {extra}".strip(" |")
+        moved.append({"line": r.get("desc") or "", "before": old_y, "after": new_y, "change": round(new_y - old_y, 2)})
+    report = {
+        "last": round(ordinary_actual(copy_state), 2),
+        "costs": costs,
+        "agreed": agreed,
+        "gap": gap,
+        "levy_after": round(ordinary_total(copy_state), 2),
+        "short": round(ordinary_total(copy_state) - agreed, 2),
+        "rows": moved,
+    }
+    return copy_state, report
+
+
+def add_wcu_list(bio: BytesIO, state: dict) -> BytesIO:
+    """First sheet: the amounts to type into WeConnectU."""
+    bio.seek(0)
+    wb = load_workbook(bio)
+    if "FOR WECONNECTU" in wb.sheetnames:
+        del wb["FOR WECONNECTU"]
+    ws = wb.create_sheet("FOR WECONNECTU", 0)
+    ws["A1"] = (
+        "Type Budgeted yearly into WeConnectU. This is a copy. "
+        "Repairs moved so the ordinary levy matches the meeting. The other lines are unchanged."
+    )
+    ws.merge_cells("A1:E1")
+    ws["A1"].alignment = Alignment(wrap_text=True, vertical="center")
+    ws.row_dimensions[1].height = 32
+    for i, label in enumerate(["GL code", "Description", "Where", "Budgeted yearly", "Monthly"], 1):
+        cell = ws.cell(3, i, label)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="1F4E79")
+    ws.column_dimensions["A"].width = 16
+    ws.column_dimensions["B"].width = 42
+    ws.column_dimensions["C"].width = 28
+    ws.column_dimensions["D"].width = 18
+    ws.column_dimensions["E"].width = 16
+    labels = (
+        ("levy", "Levy income"),
+        ("other", "Other income"),
+        ("recoveries_other", "Recoveries"),
+        ("municipal", "Municipal"),
+        ("expenditure", "Expenditure"),
+        ("rm", "Repairs and maintenance"),
+        ("personnel", "Personnel"),
+        ("tax", "Tax"),
+        ("projects", "Special projects"),
+    )
+    rr = 4
+    for key, title in labels:
+        for it in (state.get("sections") or {}).get(key) or []:
+            desc = str(it.get("desc") or "").strip()
+            if not desc:
+                continue
+            yearly = float(approved_ordinary(state) or 0) if key == "levy" and family(desc) == "ordinary" else float(it.get("yearly") or 0)
+            ws.cell(rr, 1, it.get("gl") or "")
+            ws.cell(rr, 2, desc)
+            ws.cell(rr, 3, title)
+            ws.cell(rr, 4, round(yearly, 2)).number_format = MONEY
+            ws.cell(rr, 5, round(yearly / 12.0, 2)).number_format = MONEY
+            rr += 1
+            for sub in it.get("subs") or []:
+                name = str(sub.get("desc") or "").strip()
+                if not name:
+                    continue
+                sy = float(sub.get("yearly") or 0)
+                ws.cell(rr, 2, f"{desc} — {name}")
+                ws.cell(rr, 3, title)
+                ws.cell(rr, 4, round(sy, 2)).number_format = MONEY
+                ws.cell(rr, 5, round(sy / 12.0, 2)).number_format = MONEY
+                rr += 1
+    out = BytesIO()
+    wb.save(out)
+    out.seek(0)
+    return out
 
 
 def levy_pieces(state: dict) -> list:
@@ -8143,299 +8320,118 @@ def main():
     tabs = st.tabs([
         "How it works", "Income", "Municipal", "Expenditure",
         "Repair & Maintenance", "Personnel", "Tax", "Special projects", "Reserve fund",
-        "10-year plan", "PQ / Levies", "Notes for the PR", "Download",
+        "10-year plan", "PQ / Levies", "Notes for the PR", "Download", "After the meeting",
     ])
 
     with tabs[0]:
         st.subheader("How to use this budget")
         st.markdown(
             """
-**Do this in order.** Click **Save this section** after every tab you change. Nothing is kept until Save. You can add a row at the bottom of any table if this complex has a line that is not listed.
-
-### 1. Name the complex
-In the sidebar, type the **complex name** and the **financial year** (for example 1 March 2027 – 28 February 2028).
-
-Choose **body corporate** or **HOA** on the **Reserve fund** tab. The four contribution choices work for both. A body corporate also sees the Act’s minimum. An HOA follows its MOI or constitution. The note does not change the amount. You do.
-
-The reserve contribution is not on the left. Open **Reserve fund**.
-
-On each sidebar box there is a **?**. Click it when you are not sure what to type. It explains that box only, using the numbers already on the screen. It does not change a figure.
-
-### 2. Load last year
-On the left, in this order:
-
-1. **Annual financial statement (PDF)** — brings in the line names, so the budget reads like the financial statements.
-2. **WeConnectU Actual vs Budget (Excel)** — brings in last year’s rands (the Actual column). Click **Load Excel**.
-3. **PQ / unit ratios** — each unit’s share. Click **Load PQs**. You can also upload the same file on the **PQ / Levies** tab.
-
-If the WeConnectU file only covers part of the year, set **Months covered by the Actual column**. 12 means a full year and nothing is stretched. 7 means seven months, and the levy comparison is scaled up to a year. Leave it on **12** unless you mean to stretch.
-
-**Current ordinary levy — all units, one month** is what owners pay **now**. Open the billing run and add the ordinary levy for every unit, for one month. If that total is R1,341.03, type **1341.03**. Do not type last year’s received levy divided by 12. That received amount stays in the Actual column. It is not the current levy.
-
-This number is the starting point. The increase on the sheet is against it. The PQ column **Pay now** is this number, shared by PQ. If there is no increase, **Will pay this year** stays on this number.
-
-### 3. Type this year’s amounts
-On each cost tab you have Actual, % Increase, Budgeted yearly, Monthly, and Notes.
-
-- Press **Enter** in the cell, then **Save this section**.
-- Type a **%** here in the app and Save, and Budgeted yearly fills in. Type a **Budgeted yearly** and the % fills in.
-- The Excel sheet shows rands. Yellow cells are Budgeted yearly.
-- Some complexes also want the %. On **Download**, tick **Include the % column**, then click **Build Excel file**. The % is worked out from Actual and Budgeted yearly. Change the yellow rand and the % changes. Do not type on the %. Typing 10% on the sheet does not change the rand, so the meeting cannot underbudget.
-- Leave the tick off when the complex only wants rands.
-- On **Download**, **Show the ordinary levy increase %** puts that % above the meeting block on the **Budget** sheet only. It is not on the PQ sheet and not on the Reserve sheet. The reserve % is above the meeting block on the **Reserve** sheet only. The two are not on the same page. Tick it when the increase is small. Leave it off when the increase is high. The % follows the agreed rand. It does not change the rand.
-- If Actual is 0, type the Budgeted yearly. A % cannot make a rand from nothing.
-- **Monthly** is yearly ÷ 12. You cannot type it.
-- **Notes** go to the Comments column on the Excel sheet.
-- A new line: type it on the blank row at the bottom, then Save.
-
-### 4. What ordinary levies are
-Ordinary levies are the rands the costs need. They are not last year’s levy plus a %.
-
-On **Levy Income**, under **Meeting decision**, choose **Levies stay as they are** when the levy must not change. Owners keep paying the current ordinary levy typed on the left. The PQ stays on that amount. Do not use last year's received levy for this. The sheet then shows the difference on the pink row, **Above zero means costs remain higher**.
-
-**Ordinary = net municipal + expenditure + repairs + personnel + tax + special projects − income you tick − fixed charges owners pay on the invoice − rand the reserve pays**
-
-The box **Why is the levy this amount?** lists each piece in rand.
-
-**Left out of ordinary** (they have their own column — the cost stays on the sheet):
-
-- Reserve fund
-- CSOS
-- Insurance, when owners pay it on its own invoice line
-- Garden service, when owners pay the gardener on the invoice (Fixed monthly charges). The Expenditure line stays. Only that invoice amount is left out of the levy. Garden repairs stay in.
-- Income you did **not** tick
-
-On a special levy, open **Goes to**. **Reserve fund** sends that money into the reserve. **Municipal** means it was raised to pay the city bill: put the amount in **Budgeted yearly**, and that rand comes off the municipal amount inside the ordinary levy. It is not added again. A project or an expense works the same way for that cost.
-
-### 5. Other income — you tick it
-On **Income → Other Income** each line has **Lower the levies**.
-
-- Tick a line only if **this** complex uses that money to pay the running costs. Rental is the usual one.
-- Nothing is ticked for you. Complexes are not the same.
-- Unticked income stays on the sheet and does **not** change the levy.
-- Do **not** tick interest to lower the levy. Name the reserve bank **Interest received — Reserve account**. Name the everyday bank **Interest received — Main account**. Only the reserve account is added on the Reserve fund tab. The main account stays on Other Income. Interest on arrears is not either of these.
-- Do **not** tick interest on arrears or penalties unless you are sure that money will come in. You cannot count on owners paying late.
-- Save. The caption under the table shows how much is coming off the levy.
-
-On the Excel sheet the same choice is the column **Lowers the levy** (Yes or No). The ordinary-levy formula subtracts only the Yes lines. If the meeting changes a Yes amount, the levy moves with it.
-
-### 6. Recovery income — money that pays a cost
-**Income → Recovery income** is money that pays a cost we already have. It is not added on top of the levy.
-
-Type this year's recovery in **Actual**. Pick the cost, then **Save this section**. On the sheet, that cost's **Actual** is the books amount minus this recovery. Sewerage and plumbing, or Sewerage & plumbing, is the same cost. Do not subtract it again.
-
-The recovery's **Budgeted yearly** comes out of the ordinary levy when you pick the cost. So does **Fixed monthly charges**. If you enter both for the same amount, it comes out **once**. The percentage should not jump.
-
-On the Excel sheet this block is **RECOVERY INCOME**. The cost line's Actual is already the net. Column L shows the recovery that came off. It is not subtracted a second time.
-
-- **Legal fees recovered:** type this year's amount in Actual and pick **Legal Expense**. Type the same amount in Budgeted yearly only if you expect it again next year.
-- **A repair invoiced to an owner** (a broken window): put it in **Cost recoveries** on that repair. That comes off the levy. A recovery-income row is only for the books.
-- **Insurance:** either type the payout on the repair line, **or** put the recovery here and pick that repair. Do not do both, or it comes off twice.
-
-Until you pick a cost, the recovery does not come off anything.
-
-### 7. Municipal
-On **Municipal**, the city bill and the recovery are separate lines.
-
-- Type the city bill as a positive amount (electricity, water, sewerage, refuse, rates).
-- Type what owners pay back as a positive amount on the **Less: … recovered** line. Do not type a minus. Any line with the word **recovered** in the name is subtracted, including a sewer-plant recovery.
-- **Net municipal** = city bill minus recovered. If owners paid back **more** than the city bill, that extra comes **off** the levy. It is not ignored. A special levy set to **Municipal** is then taken off the city bill, and that piece cannot go below zero. The result is what goes into the levy.
-- If recovered is less than the city bill, the difference is a **cost shortfall**. It is this year's **Actual**, not Budgeted yearly. It is already inside the actual net. Do not add it again. The **Budgeted yearly** net is what goes into the new levy. The same actual shortfall is shown on **Notes for the PR**.
-- **Already paid by the reserve.** If the reserve paid part of the municipal account, type that rand here. It comes off this year's actual only, so the amount still owing is less. Next year's levy does not change. The reserve carry-over is lower by the same rand. Type the reserve bank balance **before** this payment. If the bank figure is already after the payment, leave this box at 0.
-
-### 8. Expenditure and repairs
-**Expenditure** is the operating costs (accounting, audit, security, legal, garden contract, and so on). Not repairs, not salaries, not tax.
-
-**Repair and Maintenance** is the repair lines.
-
-On both:
-
-- **Budgeted yearly** is the full bill.
-- **Cost recoveries** is what only some owners pay towards that same bill (for example a private refuse company for a few units). It is not income, not municipal, and not a column on the PQ. The levy carries the bill minus that amount.
-- On repairs, **Insurance payout** is what the insurer pays towards that job. It is a deduction. Do not type the new budget in the payout column.
-- **Move to** sends a line to another section when WeConnectU filed it in the wrong place. Choose the section and Save. The amounts go with it.
-- **Breakdown**, at the bottom of Expenditure and of Repairs, is the detail inside a main account. Pick the main account, type each part’s Actual and Budgeted yearly, then **Save breakdown**. Those parts add up into the main account. Two actuals become the main Actual. Two budgeted amounts become the main Budgeted yearly. The parts show under the line on the sheet and are not added again. On the sheet the main line is locked. Type the yellow parts, and the main line changes.
-
-### 9. Garden and other equal charges
-Add the garden contract in **all three** places. Do not set Expenditure to 0.
-
-1. **Expenditure → Garden Services** — the full contract. Leave it.
-2. **Recovery income** — the same amount, so WeConnectU still shows the recovery. This does not come off the levy.
-3. **Fixed monthly charges** — the yearly total for the whole complex. This is the one that comes out of the ordinary levy and shows on the invoice.
-
-Each owner pays that total ÷ 12 ÷ the number of units. The same rand, not by PQ. **Gardening repairs** on Repair and Maintenance stay in the levy.
-
-Do the same for a private refuse contract when every unit pays the same rand. Do not put insurance on Fixed monthly charges. Insurance uses **Extra on the owner invoice**.
-
-### 10. Reserve fund
-Open the **Reserve fund** tab. This is the savings account. It is not Levy Income.
-
-- **Opening balance** is the money in the reserve bank on the **first day of the year in the Actual column**. It is not the closing balance at the end of that year, and it is not the balance today.
-- Example: Actual is 2025/2026 and the budget is 2027/2028. Type the balance on the first day of 2025/2026. The sheet adds what was collected in 2025/2026, adds the interest earned in 2025/2026, and subtracts what was spent in 2025/2026. That result is the closing balance at the end of 2025/2026, and it becomes the start of the budget column. Do not type that closing balance here. Do not type the contribution in this box. It is the next line.
-- If the budget skips a year, there is no column for the year in between. Anything collected or spent in that in-between year is not in this sum.
-- **Collected last year** is what owners paid in during the Actual year. It is not the bank balance.
-- **Interest received** is bank and investment interest earned during that year. Type it on the Reserve fund tab. It is the same figure as Other Income, so the tax still sees it. It is not interest on arrears. It is not inside the opening balance. The sheet adds it. Leave **Lower the levies** off.
-- Then pick this year’s contribution. It works for a body corporate and an HOA: own amount, 15% of last year’s ordinary levy, 25% of that levy, or 100% of this year’s repairs.
-- **How do owners pay it.** Extra line on the invoice is the usual choice. The ordinary levy does not include it. Added into the ordinary levy means owners pay one amount, and the PQ still shows the two parts.
-- Leave **Pay the 10-year projects from the ordinary levy** off. The reserve pays those jobs.
-
-On the Excel file, type the contribution once: the yellow **Agreed reserve** at the top of the **RESERVE** sheet. It is not on the normal budget, and it is not a line under Levy Income. Changing it does not change the ordinary levy, unless you chose Added into the ordinary levy.
-
-On Expenditure, Repairs, Personnel or Tax, type a rand in **Funded by reserve** when the reserve pays that line, or only a part of it. Leave it at 0 if the levy pays it. The rand you type leaves the ordinary levy and shows on the reserve sheet.
-
-**Closing reserve balance** = opening at the start of the Actual year + collected in that year + interest earned in that year − what was **spent** in that year. Budgeted is not subtracted. A job can show a budget and a zero spend. That budget stays on the list until you type the spend. That closing figure is the start of the budget column. The budget column then adds this year’s contribution and this year’s interest, and subtracts this year’s plan. Do not type the year-end closing into the opening box. The sheet works it out. Do not type the contribution or the interest inside the opening balance as well. That would count it twice.
-
-On the reserve sheet the jobs are one under the other, so the page prints. First the actual year: Description, Budgeted, Spent, Notes, Over / under. Under that, the year you are budgeting: Description, Budgeted, Notes. Those Budgeted amounts are yellow. The meeting can change them. Over / under is Spent minus Budgeted. Above zero means it cost more than was allowed. The maintenance total for the actual year is the sum of Spent. The maintenance total for the budget year is the sum of the yellow amounts. Bank charges stay on Expenditure. They are not on this sheet.
-
-**Overspent** shows when a closing figure is below zero. Example: R18,000 at the start of the Actual year plus R5,000 collected is R23,000 available. If R28,000 was spent, the sheet shows **R5,000 overspent**. If R28,000 was only budgeted, and nothing was typed as spent, the closing does not take the R28,000 off.
-
-Interest earned in the Actual year is added on the **Interest received** line. It is not already inside the opening. Budget next year’s interest on the same line. Leave **Lowers the ordinary levy** off. Interest on arrears is not this line.
-
-The body-corporate minimum on this tab is guidance only, not legal advice. It does not override the option you picked.
-
-### 11. Insurance
-On the Income tab, choose one:
-
-- **Inside the ordinary levy** — no extra column. The premium on Expenditure is part of the levy.
-- **Extra on the owner invoice** — owners pay it on its own PQ column. Keep the premium on Expenditure, whatever the line is called. It is **not** inside ordinary levies, and it is **not** a line under Levy Income. Type the yearly amount in the box on Income. Leave it 0 to use the premium.
-
-### 12. No second levy
-There is no master-estate levy on this budget. Owners do not pay a second estate through this sheet. If an old estate line is still on Expenditure and owners pay that estate themselves, set that line to 0.
-
-### 13. CSOS
-We collect CSOS from owners and pay the same amount to CSOS. Income and expense are the same rand, so owners are not charged twice. It is its own PQ column, not inside ordinary levies.
-
-Leave **Calculate CSOS** ticked. Each owner pays 2% of (their monthly levy − R500), and never more than **R40**. If the meeting charges a higher levy, CSOS goes up with that levy, then stops at R40.
-
-Untick it only if you must type a different CSOS figure yourself.
-
-### 14. Income tax
-Levies are not taxed. Interest, investment income and rent can be.
-
-On the **Tax** tab, **Calculate the tax from other income** works out the tax: other income only, first R50,000 free, then 27%. Levies are not included.
-
-Untick that box when you cannot budget the income, but you still have to budget the tax. Type **Tax to budget for the year**, then **Use this tax amount**. Example: tax paid this year was R46,000, and next year you budget R46,000 even though the income is not budgeted. That amount goes into the levy. Tick the box again only when the tax must follow the income.
-
-Owners do not pay SARS every month. The monthly column is only so the levy can fund one yearly amount.
-
-If the estimate is R0, nothing is paid. If tax is payable, SARS usually wants provisional tax: one payment six months into the year, and one at year-end. A top-up can be due a few months after year-end. A February year-end is often 31 August, 28 February, and a top-up by 30 September if needed. The return is filed after year-end. Confirm the dates and the amount with the auditor.
-
-### 15. Special projects — work that cannot wait
-This is its own tab, **Special projects**. Use it only for a job that must be done now.
-
-It is part of the ordinary levy. It is not the reserve fund. It is not the 10-year plan.
-
-- Type the job name, the **Actual** if it was already spent, and the **Budgeted yearly**. Then **Save this section**.
-- Add a row for each job the meeting might add, even if the name and the amount are still blank. Those blank lines go onto the Excel sheet. The name and Budgeted yearly are yellow. Zero does not change the levy until someone types a rand.
-- Delete a blank row only when this complex will not add that job.
-- On the **Budget** sheet the block is called **SPECIAL PROJECTS**. The ordinary levy adds the rands that are typed. The **RESERVE** sheet does not show them.
-- **EACH UNIT** shows a Special projects column only when there is an amount. That is each unit’s share of the same levy. It is not a second charge.
-- Yellow on the sheet is **Budgeted yearly**. If the meeting changes that rand, the levy moves with it.
-- If a line landed on Expenditure or Repairs by mistake, use **Move to → Special projects**, then Save.
-- If the job can wait, or it is on the 10-year plan, do not put it here. Put it on **10-year plan**. The reserve pays that.
-- Do not put the same job in both places. Owners would pay it twice.
-
-### 16. Personnel and the 10-year plan
-**Personnel** is salaries, casuals, PAYE / UIF, travel, bonuses and the like.
-
-**10 Year Maintenance Projects** do not show on the levy sheet. They are the reserve fund's costs. On **Reserve fund**, each job has Budgeted and Spent for the actual year, and the plan amount for the year you are budgeting. Spent is what was paid. The Excel closing subtracts Spent, not Budgeted. On the reserve sheet that budget year is the yellow list under the actual year. The meeting can change those yellow amounts. A later year stays on the **10-year plan** only. There is no %. Tick **Pay the 10-year projects from the ordinary levy** only when this complex pays the plan from the levy. Then they move onto the levy sheet and off the reserve sheet.
-
-A job you did not do, and that has no amount next year, is not on this list. It stays on the 10-year plan if a later year still has it.
-
-A cost that is not on the plan can still be paid by the reserve. Type the rand in **Funded by reserve**. A part is allowed. Do not also leave that same rand in the levy.
-
-### 17. PQ and what each unit pays
-Upload the unit file in the sidebar or on **PQ / Levies**. If the PQ column is 0, the app uses **Ratio 1**. The ratios must add up to about 1.000.
-
-The **PQ** sheet is what each owner pays. One row is one unit. Nothing on this sheet is typed. It follows the yellow amounts on the Budget sheet.
-
-Read the columns from left to right:
-
-- **Pay now** — the ordinary levy they pay today, shared by PQ. It comes from the number on the left (all units, one month). It is not last year’s cash received.
-- **Will pay this year** — the new ordinary levy, after the meeting’s yellow rand. If that yellow rand is 0, this matches Pay now.
-- **Levy change** — Will pay this year minus Pay now. Ordinary levy only. The reserve is not in this column.
-- **Reserve change** — this year’s reserve minus last year’s reserve, for that unit. It follows the yellow reserve rand. If the reserve stays the same, this is 0.
-- **Total change** — Levy change plus Reserve change. This is how much more, or less, that unit pays for the levy and the reserve together.
-- **Levies, Reserve, CSOS** and any fixed charge — the invoice. A fixed charge (garden, private refuse) is the same rand for every unit, not by PQ.
-- **Total** — what that unit is billed. Levy change, Reserve change and Total change are **not** added into this Total again.
-
-Example for the whole complex, one month. They pay R10,000 now. The new levy is R11,000. Levy change is R1,000. Last year’s reserve was R2,000 a month and this year it is R2,500. Reserve change is R500. Total change is R1,500. Each unit then gets its PQ share of those three numbers.
-
-If **Added into the ordinary levy** is chosen, the sheet also shows **Ordinary levy** and **Reserve fund** as two amounts. **Will pay this year** is those two added. That is the one levy. There is still no second reserve line on the invoice. **Levy change** is still the running-cost part only.
-
-**EACH UNIT** is a separate sheet. It does not change the PQ sheet. One row per unit, in rands a month:
-
-- Municipal — common property. This is the city bill for the complex after owners have paid their own electricity and water. It is not their home's municipal account.
-- Expenditure
-- Repairs
-- Personnel, only if there is a salary
-- Tax, only if there is tax
-- Special projects, when a job must be done now and is in the levy
-- Reserve, CSOS, insurance and garden, where those are billed on their own
-- **Total** — what that unit pays
-
-If the meeting agrees less than the costs need, these rows use the lower rand. The pink row under **Total Annual Levy for the Complex** is the hole for the whole complex. Above zero means costs remain higher. It is not added again into the totals.
-
-Boathouse, boatport and any other levy (not the ordinary levy) stay under Levy Income. Type the % on that line. It does not have to match the ordinary levy. They are not on the PQ.
-
-### 18. 10-year plan and the projects
-Do these steps in this order.
-
-1. On the left, choose the WeConnectU **Actual vs Budget** file and click **Load Excel**.
-2. Open **Reserve fund**. The 10-year jobs are listed there. **Budgeted** is what the actual year allowed. **Spent** is what was paid. Type the spend, then **Save reserve jobs**. The closing uses Spent. A budget with no spend is not taken off. The column for the year you are budgeting is yellow on the Excel sheet, under the actual year. The meeting can change it. To add a project, type it on **10-year plan**, enter the year and the amount, and click **Save 10-year plan**. A total line is not a project.
-3. Open **10-year plan**. It is next to Reserve fund. Upload the Excel, or paste the projects, or type in the grid. Years and amounts are editable. **Paste** or **Save 10-year plan** replaces the old plan. Projects that are not in the new paste are removed. Copy from the project names down to the last project. A year heading row is useful, but a paste of name, first cycle, frequency and the amounts is enough.
-4. To remove a project, click the trash can on that row, then click **Save 10-year plan**. It stays deleted. Click a project name to read the full words. Scroll right for the later years. A note that sat to the right of the years is in the **Note** column.
-5. Open **Reserve fund** again.
-   - Paid in the actual year: Spent is filled. That amount comes off the closing.
-   - On the plan for the actual year, but not paid: Budgeted is filled, Spent is 0. The budget is not taken off.
-   - On the plan for the year you are budgeting: that amount is in the budget-year column. It comes off the budget column, not off the actual year.
-   - One line, such as Staircases, is not the total. The total is the sum of Spent, and under that the sum of the yellow budget-year amounts.
-6. To load reserve actuals, stay on **Reserve fund** and use **Reserve actual vs budget**. It fills Budgeted and Spent. It does not change Expenditure.
-7. **Paste** or **Save 10-year plan** replaces the plan. A project that is not on the list you just saved is removed. It does not come back. Leave **Pay the 10-year projects from the ordinary levy** unticked. The reserve pays these jobs. Saving the plan updates the Reserve fund tab and the Excel sheet.
-
-**First cycle** is the year a job starts, for example 2025. Leave it blank if the rands are already under the years.
-
-**Frequency** is not a year. 10 means every 10 years. 3 means every 3 years. Leave it blank if the years are already filled.
-
-**Current estimate** is the full project cost, if you have one. It is not 2026 and it is not 2027. Leave it blank if you do not use it.
-
-The names do not have to be identical. Sand beds, tree felling, windows, staircase lights and jetty are matched. If a name is quite different, such as Roadways and Access Road, you will see two lines. That is correct. Do not force them together.
-
-### 19. The meeting
-You prepare the budget. The trustees decide in the meeting.
-
-**Download Excel** on the Download tab. Tick **Include the % column** only when this complex wants a % on each line. Tick **Show the ordinary levy increase %** only when the increase is small enough to show the PRs. Leave it off when the increase is high. That % is above the meeting block on the Budget sheet only. The reserve % is above the meeting block on the Reserve sheet only. They are not on the same page, and neither % is on the PQ sheet. Tick **Actuals are estimates** when the Actual column is not a full 12 months. The notice sits in a large box to the right of the logo. Then click **Build Excel file**. **BUDGET** is the levy. **RESERVE** is the reserve fund. **PQ** is the invoice. **EACH UNIT** is what each owner pays. **10 YMP** is the plan.
-
-The % on the sheet follows the yellow rand, unless you chose **A % on last year’s levies**. Then the yellow cell is the agreed %, and the rand follows it.
-
-The meeting block is at the top of **BUDGET**.
-
-- **Required Annual Levy** is locked. It is what the bills add up to.
-- **Required Increase in Levies** is the rand the costs need above last year’s ordinary levy. It is not compared with the current monthly levy. The % is not on the sheet unless you ticked **Show the levy increase % at the top**. If the costs need 5.5% more than last year, that tick shows 5.5%. There is no second %.
-- **Agreed increase** is yellow. If you chose a %, this cell is that % (type 10% for 10%). Otherwise it is the rand. Type **0** to charge the same as last year’s ordinary levy. That is not a decrease.
-- **Total Annual Levy for the Complex** and the pink line under it calculate. The note says **Above zero means costs remain higher**. It is not added again.
-- **Agreed reserve** is yellow, on the **RESERVE** sheet. If you chose a %, this cell is that % of last year’s ordinary levy. Otherwise type the rand. It is not on the normal budget and not a line under Levy Income.
-
-Yellow cells can be typed without a password. White cells are locked. Pink is a result to check, not a second charge. Green is the monthly levy the meeting approved. To unlock a white cell: Review, Unprotect Sheet, password **domus**. If Excel offered to repair the file, do not use that copy. Download a fresh one.
-
-On a cost line, type **Budgeted yearly** only. **Cost recoveries** come off that bill. **Funded by reserve** moves that rand to the reserve sheet as you type. If the line has a breakdown, the main amount is the total of the yellow parts. Change the parts, not the main line.
-
-If you already know the decision before you download, you can set the same choice on the Income tab under **Meeting decision**. The sheet still shows it, so the meeting can change it.
-
-### 20. When the sheet comes back
-**Restore my budget** on the left, and choose their file. Their approved levy, yellow cells, notes, which income lowers the levy, and which recovery comes off which cost, come back. Then download again if you need a clean sheet.
-
-Do not use **Erase everything** unless you mean to wipe the screen. Download first if you still need the numbers.
-
-### 21. Notes for the PR
-It goes in the same order as the workbook. The sheet itself is on the slides, so Excel does not have to be open.
-
-1. **BUDGET sheet.** Start at the top. Yellow is the only place the meeting types. **Required Annual Levy** is the bills added up. **Agreed increase** is the rand they accept, measured from last year’s ordinary levy. Type **0** to charge the same as last year. The pink row is the gap. **Above zero means costs remain higher.** It is not added again. Then go down the sheet, one block at a time: levy income, other income, recoveries, the city bill, expenditure, repairs, personnel, tax, then special projects. Say what the line is, what it was, and what it will be. A line that says it is not in the levy is not added again.
-2. **Special projects** are on that same Budget sheet, after tax. These jobs cannot wait. They are inside the ordinary levy. They are not the reserve and not the 10-year plan. A blank line is there so the meeting can add a job. The yellow name and the yellow rand are where they type. Zero does not change the levy.
-3. **RESERVE sheet.** This is separate from the normal budget. The yellow **Agreed reserve** is at the top of this sheet. Under that, the actual year shows what was budgeted and what was spent. The budget year is underneath, not beside it, so the sheet prints. Those amounts are yellow. The meeting can change them. The closing balance subtracts **what was spent**, not what was only budgeted. Bank charges stay on Expenditure.
-4. **PQ sheet.** Go across one unit, then the next. **Ordinary Levy** is on the left: **Pay now**, **Levy change**, and **Will pay this year**. **Reserve Fund** is the next block, the same three columns. A fixed charge such as insurance or electricity gets the same three columns. **Total increase** is only the change: levy, CSOS, reserve, and those fixed charges. It is not added again into the **Total**. The **Total** on the right is the bill: levy, reserve, CSOS and any fixed charge. CSOS is 2% of (that unit’s levy minus R500), never more than R40. If the reserve is inside the levy, **Will pay this year** under Ordinary Levy is the running-cost part, and the levy column on the right is the one amount owners pay.
-
-Yellow is the only place they type. White cells follow. A pink cell is a result to check. It is not a second charge. Typing a lower rand does not make a bill smaller. Download the presentation, open it in the browser, and press F for full screen. The Excel sheet is where the yellow amount is changed.
+**Save this section** after every tab you change. Nothing is kept until Save. This page does not change a figure.
+
+### Sidebar
+1. Type the **complex name**.
+2. Type the **financial year**, for example 01-01-2027 / 31-12-2027.
+3. Load the financial statement PDF for the line names.
+4. Load the WeConnectU Excel for last year’s rands. Click **Load Excel**.
+5. Load the unit file and click **Load PQs**. The ratios must add up to about 1.
+6. If the Actual column is only part of a year, set **Months covered**. 12 means a full year. Do not stretch unless you mean to.
+7. **Current ordinary levy — all units, one month** is what owners pay now. Add one month of ordinary levy for every unit. Do not type last year’s levy divided by 12.
+
+### Income
+1. Choose how owners pay insurance. **Inside the ordinary levy** keeps the premium in the levy. **Extra on the owner invoice** gives it its own column. The premium stays on Expenditure either way.
+2. On **Levy income**, check Ordinary Levies, CSOS, and any other levy such as a boathouse. Another levy has its own %. It does not have to match the ordinary levy.
+3. On **Other income**, tick **Lower the levies** only when that money pays the running costs. Do not tick interest or penalties unless you are sure the money will come in.
+4. Name the reserve bank **Interest received — Reserve account**. Name the everyday bank **Interest received — Main account**. Only the reserve account goes to the reserve. Interest on arrears is neither.
+5. On **Recovery income**, pick the cost the money pays. A claim that is not split by job uses **Budgeted yearly — total expenses**. If Budgeted yearly is 0, the Actual received comes off the levy once. Do not also put that payout on the repair line.
+6. **Fixed monthly charges** are the same rand for every unit, such as a garden contract. That amount comes out of the ordinary levy. The cost line stays.
+7. Under **Meeting decision**, choose what owners are charged. The cost lines do not change here.
+   - **What the costs need** — the levy is the bills added up.
+   - **Same as last year’s ordinary levy** — no increase. Type nothing else.
+   - **A % on last year’s levies** — type 10 for last year plus 10%.
+   - **A rand amount for the year** — type the total levy, not the increase.
+8. Click **Save this section**.
+
+### Municipal
+1. Type each city bill as a positive rand: electricity, water, refuse, rates.
+2. Type what owners pay back as a positive rand on the **Less: recovered** line. Do not type a minus.
+3. The levy gets the city bill minus what was recovered. If owners paid back more than the bill, the extra comes off the levy.
+4. If the reserve already paid part of the city bill, type that rand in **Already paid by the reserve**. It comes off this year only.
+5. Click **Save this section**.
+
+### Expenditure
+1. Type **Budgeted yearly** for each running cost. Press Enter, then **Save this section**.
+2. A % in the app sets the yearly amount. A yearly amount sets the %. On the Excel sheet, type the rand, not the %.
+3. **Cost recoveries** come off that bill. **Funded by reserve** moves that rand to the reserve. Leave it at 0 if the levy pays the line.
+4. A breakdown: pick the main account, type the parts, and **Save breakdown**. The parts add up to the main line. They are not added again.
+5. **Move to** sends a line to the right section when WeConnectU filed it in the wrong place.
+
+### Repair & Maintenance
+1. Type **Budgeted yearly** for each repair. Do not type the budget in the % column. 60,000 in the % column means 60,000%, not R60,000.
+2. **Insurance payout** is only what the insurer pays toward that job.
+3. Use a breakdown the same way as Expenditure.
+4. Click **Save this section**.
+
+### Personnel
+1. Type salaries, casuals, PAYE / UIF and bonuses.
+2. **Funded by reserve** only if the reserve pays that line.
+3. Click **Save this section**.
+
+### Tax
+1. Leave **Calculate the tax from other income** on when interest or rent is budgeted. The first R50,000 is free. The rest is 27%. Levies are not taxed.
+2. Untick it when the income is not budgeted but the tax still is. Type the tax, then use that amount.
+3. Tax already paid by the reserve, with no budget next year, comes off the actual year on the reserve sheet. It does not change the new levy.
+
+### Special projects
+1. Use this only for a job that must be done now. It is inside the ordinary levy. It is not the reserve and not the 10-year plan.
+2. Type the name and **Budgeted yearly**. A blank row is there so the meeting can add a job. Zero does not change the levy.
+3. Do not put the same job here and on the 10-year plan. Owners would pay it twice.
+4. Click **Save this section**.
+
+### Reserve fund
+1. **Opening balance** is the reserve bank on the first day of the Actual year. Not today’s balance, and not the contribution.
+2. **Collected last year** is what owners paid into the reserve.
+3. Type interest earned, and the interest you expect next year. The reserve account only.
+4. Choose this year’s contribution:
+   - **Own amount** — type the rand.
+   - **A % on last year’s Reserve Fund** — type 10 for last year’s contribution plus 10%. It is not 10% of that amount.
+   - **100% of this year’s Repairs and Maintenance**.
+5. Choose how owners pay it. An extra line on the invoice is the usual choice. **Added into the ordinary levy** puts it inside the one levy. The PQ still shows both parts.
+6. Leave **Pay the 10-year projects from the ordinary levy** off. The reserve pays those jobs.
+7. On the jobs list, **Budgeted** is what was allowed and **Spent** is what was paid. The closing uses Spent. Click **Save reserve jobs**.
+
+### 10-year plan
+1. Type the project, the year and the amount, or paste the plan.
+2. Click **Save 10-year plan**. That replaces the old plan. A row you delete stays deleted.
+3. The year you are budgeting goes to the reserve sheet, under the actual year. Later years stay on this tab.
+4. The amounts here are not in the ordinary levy unless you ticked that box on Reserve fund.
+
+### PQ / Levies
+1. Load the unit file here or in the sidebar. If the PQ column is 0, the app uses Ratio 1.
+2. Check that the ratios add up to about 1.
+3. Nothing on the PQ sheet is typed. It follows the agreed levy and the agreed reserve.
+4. **Levy change** is the ordinary levy only. **Reserve change** is the reserve only. They are not added into one %.
+
+### Notes for the PR
+1. Open this tab after the numbers are saved.
+2. Read it in the same order as the workbook: budget, reserve, then what each unit pays.
+3. Download the presentation from the Download tab if you want the slides.
+
+### Download
+1. Tick **Include the % column** only when this complex wants a % on each line.
+2. Tick **Show the ordinary levy increase %** only when that % should sit above the meeting block. The reserve % is on the reserve sheet, not on the same page.
+3. Tick **Actuals are estimates** only when the Actual column is not a full year.
+4. Click **Build Excel file**, then **Download budget Excel**.
+5. Yellow cells are the only ones the meeting types. White cells are locked. The password is **domus**.
+6. To bring their file back, use **Restore my budget** on the left. Do not use **Erase everything** unless you mean to wipe the screen.
+
+### After the meeting
+1. Finish the budget on the other tabs first. This tab does not change them.
+2. Use the budget on the screen, or upload an Excel this app downloaded.
+3. Type what the meeting agreed: the costs, no increase, a %, or a rand amount.
+4. Read the three figures: last year, what the costs need, and the levy on the copy.
+5. Only **Repairs and Maintenance** moves, up or down, so the levy matches the decision. The other costs stay.
+6. Click **Build the WeConnectU copy**, then download it. The first sheet is the list to type into WeConnectU.
             """
         )
 
@@ -9507,6 +9503,117 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 file_name=f"Budget_{name}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
+
+    with tabs[13]:
+        st.subheader("After the meeting")
+        st.caption(
+            "This does not change the other tabs. It builds a copy. "
+            "The levy becomes what the meeting agreed. Only Repairs and Maintenance moves, so the two sides match. "
+            "Management fees, insurance, the city bill, salaries, CSOS and the reserve stay as they are."
+        )
+        use_upload = st.radio(
+            "Which budget?",
+            ["screen", "file"],
+            format_func=lambda x: "The budget on this screen" if x == "screen" else "Upload an Excel from this app",
+            key="meeting_source",
+        )
+        uploaded_budget = None
+        if use_upload == "file":
+            uploaded_budget = st.file_uploader(
+                "Excel previously downloaded from this app",
+                type=["xlsx"],
+                key="meeting_upload",
+            )
+        meet_mode = st.radio(
+            "What did the meeting agree?",
+            ["costs", "hold", "pct", "amount"],
+            format_func=lambda x: {
+                "costs": "What the costs need",
+                "hold": "Same as last year’s ordinary levy (no increase)",
+                "pct": "A % on last year’s levies",
+                "amount": "A rand amount for the year",
+            }[x],
+            key="meeting_mode",
+        )
+        meet_pct = 0.0
+        meet_amount = 0.0
+        if meet_mode == "pct":
+            meet_pct = st.number_input(
+                "Agreed % (type 10 for 10%)",
+                step=0.5,
+                key="meeting_pct",
+                help="10 means last year’s ordinary levy plus 10%. Repairs move by the difference.",
+            )
+        elif meet_mode == "amount":
+            meet_amount = st.number_input(
+                "Agreed amount for the year",
+                min_value=0.0,
+                step=1000.0,
+                key="meeting_amount",
+            )
+        source_state = None
+        source_error = ""
+        if use_upload == "file":
+            if uploaded_budget is None:
+                source_error = "Upload the Excel first."
+            else:
+                try:
+                    source_state = restore_from_app_excel(uploaded_budget.getvalue())
+                except Exception:
+                    source_error = "That file could not be read. Use an Excel downloaded from this app."
+        else:
+            source_state = st.session_state
+        if source_error:
+            st.warning(source_error)
+        elif source_state is not None:
+            try:
+                _copy, _report = meeting_balance_copy(source_state, meet_mode, meet_pct, meet_amount)
+            except Exception:
+                st.error("This budget could not be copied. Save the other tabs first, then open this tab again.")
+                _copy, _report = None, None
+            if _report is not None:
+                c1, c2, c3 = st.columns(3)
+                c1.metric("Last year’s levy", money(_report["last"]))
+                c2.metric("What the costs need", money(_report["costs"]))
+                c3.metric("Levy on the copy", money(_report["agreed"]))
+                repair_move = sum(r["change"] for r in _report["rows"])
+                if meet_mode == "costs" or abs(_report["gap"]) < 0.5:
+                    st.caption("Repairs stay as they are. The meeting took what the costs need, or the levy already matches.")
+                elif repair_move < -0.5:
+                    st.caption(f"Repairs go down by {money(abs(repair_move))}. The other costs do not change.")
+                elif repair_move > 0.5:
+                    st.caption(f"Repairs go up by {money(repair_move)}. The other costs do not change.")
+                if abs(_report["short"]) > 1:
+                    st.warning(
+                        f"Repairs are not large enough to take the whole difference. "
+                        f"{money(abs(_report['short']))} is still unmatched. The copy shows that gap."
+                    )
+                if _report["rows"]:
+                    st.dataframe(
+                        pd.DataFrame(_report["rows"]),
+                        hide_index=True,
+                        column_config={
+                            "line": "Repair line",
+                            "before": st.column_config.NumberColumn("Before", format="R %.2f"),
+                            "after": st.column_config.NumberColumn("After", format="R %.2f"),
+                            "change": st.column_config.NumberColumn("Change", format="R %.2f"),
+                        },
+                    )
+                if st.button("Build the WeConnectU copy", type="primary", key="meeting_build"):
+                    packed = generate_excel(_copy)
+                    packed = stamp_calculated_values(packed)
+                    packed = add_wcu_list(packed, _copy)
+                    st.session_state["meeting_xlsx"] = packed.getvalue()
+                if st.session_state.get("meeting_xlsx"):
+                    who = (source_state.get("complex_name") if isinstance(source_state, dict) else st.session_state.complex_name) or "budget"
+                    who = re.sub(r"\s+", "_", str(who))
+                    st.download_button(
+                        "Download the copy",
+                        data=st.session_state["meeting_xlsx"],
+                        file_name=f"WeConnectU_{who}.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        key="meeting_download",
+                    )
 
 
 if __name__ == "__main__":
