@@ -1271,8 +1271,8 @@ def projected_reserve(state: dict) -> float:
             max(0.0, float(r.get("actual") or 0))
             for r in (state.get("sections") or {}).get("special") or []
         )
-    close_last = opening + last + reserve_interest(state, "actual") - spent_last
-    return close_last + reserve_contribution(state) + reserve_interest(state, "yearly") - reserve_project_spend(state)
+    close_last = opening + last + reserve_interest(state, "actual") + float(state.get("reserve_paid_over_actual") or 0) - spent_last
+    return close_last + reserve_contribution(state) + reserve_interest(state, "yearly") + float(state.get("reserve_paid_over_budget") or 0) - reserve_project_spend(state)
 
 
 def rm_budget(state: dict) -> float:
@@ -5210,7 +5210,18 @@ def generate_excel(state: dict) -> BytesIO:
         fml(res["C12"], "0")
         fml(res["D12"], "0")
     res["E12"] = "Interest on the reserve account only. A line named Main account is not added. Not interest on arrears. Not inside the opening."
-    sr = 13
+    res["B13"] = "Paid over, more than collected"
+    res["C13"] = float(state.get("reserve_paid_over_actual") or 0)
+    res["D13"] = float(state.get("reserve_paid_over_budget") or 0)
+    for col in (3, 4):
+        res.cell(13, col).number_format = MONEY
+        res.cell(13, col).font = Font(name="Calibri", size=10)
+        res.cell(13, col).border = THIN
+        res.cell(13, col).alignment = Alignment(horizontal="right")
+    res["E13"] = "Moved into the reserve on top of what owners paid. Not a levy and not interest. It does not change what owners are charged."
+    res["E13"].alignment = Alignment(wrap_text=True, vertical="center")
+    res.row_dimensions[13].height = 32
+    sr = 14
     special_rows = []
     for src_row, src_desc in reserve_from_rows:
         res.cell(sr, 2, src_desc or "Special levy").border = THIN
@@ -5223,8 +5234,8 @@ def generate_excel(state: dict) -> BytesIO:
     res.cell(maint_summary, 2, "Maintenance plan")
     close_row = maint_summary + 1
     res.cell(close_row, 2, "Closing reserve balance").font = Font(bold=True)
-    in_actual = ["C10", "C11", "C12"] + [f"C{n}" for n in special_rows]
-    in_budget = ["D10", "D11", "D12"] + [f"D{n}" for n in special_rows]
+    in_actual = ["C10", "C11", "C12", "C13"] + [f"C{n}" for n in special_rows]
+    in_budget = ["D10", "D11", "D12", "D13"] + [f"D{n}" for n in special_rows]
     fml(res.cell(close_row, 3), "+".join(in_actual) + f"-C{maint_summary}", TOTAL)
     fml(res.cell(close_row, 4), "+".join(in_budget) + f"-D{maint_summary}", TOTAL)
     fml(res["D10"], f"C{close_row}")
@@ -5465,6 +5476,8 @@ def generate_excel(state: dict) -> BytesIO:
         "reserve_pct": float(state.get("reserve_pct") or 0),
         "reserve_amount": float(state.get("reserve_amount") or 0),
         "reserve_balance": float(state.get("reserve_balance") or 0),
+        "reserve_paid_over_actual": float(state.get("reserve_paid_over_actual") or 0),
+        "reserve_paid_over_budget": float(state.get("reserve_paid_over_budget") or 0),
         "scheme_type": state.get("scheme_type") or "bc",
         "special_in_ordinary": bool(state.get("special_in_ordinary")),
         "reserve_bill": state.get("reserve_bill") or "pq",
@@ -5916,6 +5929,13 @@ def _read_meeting_from_sheet(wb, data: dict) -> None:
                 elif isinstance(got, (int, float)):
                     data["reserve_mode"] = "amount"
                     data["reserve_amount"] = abs(float(got))
+            if label.startswith("Paid over"):
+                got_c = res.cell(r, 3).value
+                got_d = res.cell(r, 4).value
+                if isinstance(got_c, (int, float)):
+                    data["reserve_paid_over_actual"] = abs(float(got_c))
+                if isinstance(got_d, (int, float)):
+                    data["reserve_paid_over_budget"] = abs(float(got_d))
             if label.startswith("Opening reserve"):
                 for col in (3, 4):
                     got = res.cell(r, col).value
@@ -6143,6 +6163,8 @@ def init():
     ss.setdefault("reserve_pct", 15.0)
     ss.setdefault("reserve_amount", 0.0)
     ss.setdefault("reserve_balance", 0.0)
+    ss.setdefault("reserve_paid_over_actual", 0.0)
+    ss.setdefault("reserve_paid_over_budget", 0.0)
     ss.setdefault("scheme_type", "bc")
     ss.setdefault("special_in_ordinary", False)
     ss.setdefault("tax_auto", True)
@@ -7027,12 +7049,13 @@ def _pr_grids(state: dict, approved: float, current_m: float) -> dict:
     actual_label = f"{fy_start - 1}/{fy_start}"
     budget_label = f"{fy_start}/{fy_end}"
     plan_note = f"The {budget_label} plan. The {actual_label} column subtracts what was spent, not what was only budgeted."
-    close_d = opening + last_r + reserve_interest(state, "actual") - spent
-    close_f = close_d + reserve + reserve_interest(state, "yearly") - nxt
+    close_d = opening + last_r + reserve_interest(state, "actual") + float(state.get("reserve_paid_over_actual") or 0) - spent
+    close_f = close_d + reserve + reserve_interest(state, "yearly") + float(state.get("reserve_paid_over_budget") or 0) - nxt
     reserve_grid = {"headers": ["", actual_label, budget_label, "What to do"], "rows": [
         {"cells": [_cell("Opening reserve balance"), _cell(money(opening), num=True), _cell(money(close_d), num=True), _cell("Locked. This is the first day of the actual year, not the year-end closing. Change it on the Reserve fund tab.")]},
         {"cells": [_cell("Reserve contributions"), _cell(money(last_r), num=True), _cell(money(reserve), num=True, yellow=True), _cell("The budget column is the yellow agreed reserve. Last year's contribution is locked.")]},
         {"cells": [_cell("Interest received"), _cell(money(reserve_interest(state, "actual")), num=True), _cell(money(reserve_interest(state, "yearly")), num=True), _cell("Bank and investment interest. Not interest on arrears. Added to the reserve. Not inside the opening.")]},
+        {"cells": [_cell("Paid over, more than collected"), _cell(money(float(state.get("reserve_paid_over_actual") or 0)), num=True), _cell(money(float(state.get("reserve_paid_over_budget") or 0)), num=True), _cell("Moved into the reserve on top of what owners paid. Not a levy. It does not change what owners are charged.")]},
         {"cells": [_cell("Maintenance plan"), _cell(money(spent), num=True), _cell(money(nxt), num=True), _cell(plan_note)]},
         {"cells": [_cell("Closing reserve balance"), _cell(money(close_d), num=True), _cell(money(close_f), num=True), _cell("Actual year: opening + collected + interest − spent. The budget year starts from that closing, then subtracts the plan.")]},
         {"cells": [_cell("Overspent"), _cell(money(max(0.0, -close_d)), num=True, pink=close_d < -0.5), _cell(money(max(0.0, -close_f)), num=True, pink=close_f < -0.5), _cell("Above zero is the hole. Not added again.")]},
@@ -8275,7 +8298,7 @@ def main():
                     st.session_state.ymp = data["ymp"]
                 for k in (
                     "has_master_hoa", "insurance_mode", "insurance_bill_yearly", "auto_csos",
-                    "reserve_mode", "reserve_pct", "reserve_amount", "reserve_balance", "reserve_bill", "scheme_type", "special_in_ordinary",
+                    "reserve_mode", "reserve_pct", "reserve_amount", "reserve_balance", "reserve_paid_over_actual", "reserve_paid_over_budget", "reserve_bill", "scheme_type", "special_in_ordinary",
                     "current_monthly_levy", "actual_months", "tax_auto",
                     "levy_approve_mode", "levy_approved_pct", "levy_approved_amount",
                     "deck_copy", "facilities", "muni_paid_by_reserve",
@@ -8391,14 +8414,15 @@ def main():
 ### Reserve fund
 1. **Opening balance** is the reserve bank on the first day of the Actual year. Not today’s balance, and not the contribution.
 2. **Collected last year** is what owners paid into the reserve.
-3. Type interest earned, and the interest you expect next year. The reserve account only.
-4. Choose this year’s contribution:
+3. If more was moved into the reserve than owners paid, type it under **Paid over, more than collected**. It is not a levy. It does not change what owners are charged. The actual year is money already moved. The budget year is money you still plan to move.
+4. Type interest earned, and the interest you expect next year. The reserve account only.
+5. Choose this year’s contribution:
    - **Own amount** — type the rand.
    - **A % on last year’s Reserve Fund** — type 10 for last year’s contribution plus 10%. It is not 10% of that amount.
    - **100% of this year’s Repairs and Maintenance**.
-5. Choose how owners pay it. An extra line on the invoice is the usual choice. **Added into the ordinary levy** puts it inside the one levy. The PQ still shows both parts.
-6. Leave **Pay the 10-year projects from the ordinary levy** off. The reserve pays those jobs.
-7. On the jobs list, **Budgeted** is what was allowed and **Spent** is what was paid. The closing uses Spent. Click **Save reserve jobs**.
+6. Choose how owners pay it. An extra line on the invoice is the usual choice. **Added into the ordinary levy** puts it inside the one levy. The PQ still shows both parts.
+7. Leave **Pay the 10-year projects from the ordinary levy** off. The reserve pays those jobs.
+8. On the jobs list, **Budgeted** is what was allowed and **Spent** is what was paid. The closing uses Spent. Click **Save reserve jobs**.
 
 ### 10-year plan
 1. Type the project, the year and the amount, or paste the plan.
@@ -8909,6 +8933,27 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 step=1000.0,
                 help="What owners paid into the reserve last year. Not the bank balance.",
             )
+        st.markdown("**Paid over, more than collected**")
+        st.caption(
+            "Use this when more was moved into the reserve than owners paid. "
+            "It is not a levy and it is not interest. It does not change what owners are charged. "
+            "It is added to the reserve balance."
+        )
+        over1, over2 = st.columns(2)
+        st.session_state.reserve_paid_over_actual = over1.number_input(
+            "Already paid over — actual year",
+            value=float(st.session_state.get("reserve_paid_over_actual") or 0),
+            min_value=0.0,
+            step=1000.0,
+            help="Money already moved into the reserve on top of what owners paid in the actual year.",
+        )
+        st.session_state.reserve_paid_over_budget = over2.number_input(
+            "To pay over — budget year",
+            value=float(st.session_state.get("reserve_paid_over_budget") or 0),
+            min_value=0.0,
+            step=1000.0,
+            help="Money you plan to move into the reserve next year, on top of the agreed contribution.",
+        )
         st.markdown("**Interest received**")
         st.caption(
             "Bank and investment interest only. Not interest on arrears. "
@@ -9175,17 +9220,21 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         spent_last = municipal_paid_by_reserve(st.session_state)
         if not st.session_state.special_in_ordinary:
             spent_last += sum(max(0.0, float(r.get("actual") or 0)) for r in (st.session_state.sections.get("special") or []))
-        close_last = opening + last + reserve_interest(st.session_state, "actual") - spent_last
+        paid_over_actual = float(st.session_state.get("reserve_paid_over_actual") or 0)
+        paid_over_budget = float(st.session_state.get("reserve_paid_over_budget") or 0)
+        close_last = opening + last + reserve_interest(st.session_state, "actual") + paid_over_actual - spent_last
         plan = reserve_project_spend(st.session_state)
-        close_next = close_last + contrib + reserve_interest(st.session_state, "yearly") - plan
+        close_next = close_last + contrib + reserve_interest(st.session_state, "yearly") + paid_over_budget - plan
         st.markdown(
             f"**Same totals as the reserve sheet**\n\n"
             f"- Opening at the start of the actual year: {money(opening)}\n"
             f"- Collected last year: {money(last)}\n"
+            f"- Paid over, more than collected: {money(paid_over_actual)}\n"
             f"- Interest earned last year: {money(reserve_interest(st.session_state, 'actual'))}\n"
             f"- Spent in the actual year: {money(spent_last)}\n"
             f"- Left after last year: {money(close_last)}\n"
             f"- This year’s contribution: {money(contrib)}\n"
+            f"- To pay over this year: {money(paid_over_budget)}\n"
             f"- Interest budgeted this year: {money(reserve_interest(st.session_state, 'yearly'))}\n"
             f"- This year’s plan: {money(plan)}\n"
             f"- Left after this year: {money(close_next)}"
