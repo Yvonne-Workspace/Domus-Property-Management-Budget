@@ -2640,8 +2640,19 @@ def plan_start_year(state: dict) -> int:
     return PLAN_BASE
 
 
+def _fin_dates(text: str) -> list[tuple[int, int, int]]:
+    """Dates typed on the left, as day, month, year."""
+    out = []
+    for day, month, year in re.findall(r"(\d{1,2})[-/.](\d{1,2})[-/.](20\d{2})", text or ""):
+        out.append((int(day), int(month), int(year)))
+    return out
+
+
 def fy_is_split(state: dict) -> bool:
-    """True when the year on the left crosses 31 December, such as 01-07-2026 / 30-06-2027."""
+    """True when the budget year crosses 31 December, such as July to June."""
+    dates = _fin_dates(state.get("fin_year") or "")
+    if dates:
+        return dates[-1][1] != 12
     found = [int(y) for y in re.findall(r"20\d{2}", state.get("fin_year") or "")]
     return len(found) >= 2 and found[-1] != found[0]
 
@@ -2661,21 +2672,28 @@ def plan_column_years(state: dict) -> list[int]:
 
 
 def budget_calendar_year(state: dict) -> int:
-    """The year the budget starts. 01-08-2026 / 31-07-2027 starts in 2026."""
-    found = re.findall(r"20\d{2}", state.get("fin_year") or "")
-    return int(found[0]) if found else NOW_YEAR + 1
+    """The year the budget starts. 30-06-2027 means the 2026/2027 budget, which starts in 2026."""
+    return financial_year_pair(state)[0]
 
 
 def financial_year_pair(state: dict) -> tuple[int, int]:
-    """The budget written at the start of the financial year.
-    01-08-2026 / 31-07-2027 is the 2026/2027 budget. The year before it is 2025/2026.
+    """The budget year is the year that ends on the end date.
+    01-07-2026 / 30-06-2027 and 01-07-2025 / 30-06-2027 are both the 2026/2027 budget.
+    The spend year is the one before it, 2025/2026.
+    A 31 December year-end stays one calendar year.
     """
+    dates = _fin_dates(state.get("fin_year") or "")
+    if len(dates) >= 2:
+        _day, month, year = dates[-1]
+        if month == 12:
+            return year, year
+        return year - 1, year
     found = [int(y) for y in re.findall(r"20\d{2}", state.get("fin_year") or "")]
     start = found[0] if found else NOW_YEAR
-    end = start + 1
-    if len(found) >= 2 and found[-1] == start + 1:
-        end = found[-1]
-    return start, end
+    end = found[-1] if len(found) >= 2 and found[-1] != start else start + 1
+    if end == start:
+        return start, start
+    return end - 1, end
 
 
 def actual_year_label(state: dict) -> str:
@@ -5135,8 +5153,7 @@ def generate_excel(state: dict) -> BytesIO:
     actual_label = actual_year_label(state)
     budget_label = budget_year_label(state)
     plan_year = budget_plan_year(state)
-    found_years = re.findall(r"20\d{2}", state.get("fin_year") or "")
-    budget_year = int(found_years[0]) if found_years else (NOW_YEAR + 1)
+    budget_year = plan_year
     res.column_dimensions["B"].width = 42
     res.column_dimensions["C"].width = 16
     res.column_dimensions["D"].width = 16
