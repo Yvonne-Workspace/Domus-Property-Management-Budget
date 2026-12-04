@@ -32,6 +32,8 @@ from lxml import etree
 st.set_page_config(page_title="Domus Budget", layout="wide", initial_sidebar_state="expanded")
 
 NOW_YEAR = 2026
+PLAN_BASE = 2025
+PLAN_SLOTS = 12
 YELLOW, NAVY, BLUE, RED, TOTAL, SECTION = "FFFF99", "1F4E79", "0000FF", "FFC7CE", "D9E2F3", "2E75B6"
 THIN = Border(
     left=Side(style="thin", color="B0B0B0"),
@@ -145,9 +147,9 @@ def refresh_special(state: dict, fill_only: bool = False) -> int:
             continue
         if re.search(r"\b(total|subtotal|sub-total|grand total)\b", desc, re.I):
             continue
-        years = (list(p.get("years") or []) + [0.0] * 10)[:10]
-        this_year = float(years[0] or 0)
-        nxt = float(years[1] or 0)
+        years = (list(p.get("years") or []) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
+        this_year = plan_amount(years, budget_plan_year(state) - 1)
+        nxt = plan_amount(years, budget_plan_year(state))
         added = (p.get("note") or "") == "Added on 10-year projects"
         src = spend_for(desc) or {}
         if norm(desc) in seen:
@@ -192,9 +194,9 @@ def replace_plan(state: dict, projects: list) -> int:
         key = norm(r.get("desc") or "")
         if key not in names:
             continue
-        years = (list((by_name[key].get("years") or [])) + [0.0] * 10)[:10]
-        r["this_budget"] = float(years[0] or 0)
-        r["yearly"] = float(years[1] or 0)
+        years = (list((by_name[key].get("years") or [])) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
+        r["this_budget"] = plan_amount(years, budget_plan_year(state) - 1)
+        r["yearly"] = plan_amount(years, budget_plan_year(state))
         special.append(r)
     state.setdefault("sections", {})["special"] = special
     return refresh_special(state)
@@ -2634,8 +2636,28 @@ def _cell_year(v):
 
 
 def plan_start_year(state: dict) -> int:
-    """The plan's first column is this calendar year, 2026. Not Current Estimate, and not next year."""
-    return NOW_YEAR
+    """Stored plans start in 2025, so the year before a 2026 budget has a column."""
+    return PLAN_BASE
+
+
+def fy_is_split(state: dict) -> bool:
+    """True when the year on the left crosses 31 December, such as 01-07-2026 / 30-06-2027."""
+    found = [int(y) for y in re.findall(r"20\d{2}", state.get("fin_year") or "")]
+    return len(found) >= 2 and found[-1] != found[0]
+
+
+def year_heading(state: dict, start_year: int) -> str:
+    """2026/2027 when the year-end crosses December. 2026 when it does not."""
+    if fy_is_split(state):
+        return f"{start_year}/{start_year + 1}"
+    return str(start_year)
+
+
+def plan_column_years(state: dict) -> list[int]:
+    """Ten columns. The first is the spend year. The second is the year typed on the left."""
+    start, _end = financial_year_pair(state)
+    first = start - 1
+    return [first + i for i in range(10)]
 
 
 def budget_calendar_year(state: dict) -> int:
@@ -2658,16 +2680,16 @@ def financial_year_pair(state: dict) -> tuple[int, int]:
 
 def actual_year_label(state: dict) -> str:
     start, _end = financial_year_pair(state)
-    return f"{start - 1}/{start}"
+    return year_heading(state, start - 1)
 
 
 def budget_year_label(state: dict) -> str:
-    start, end = financial_year_pair(state)
-    return f"{start}/{end}"
+    start, _end = financial_year_pair(state)
+    return year_heading(state, start)
 
 
 def plan_amount(years, year: int) -> float:
-    idx = int(year) - NOW_YEAR
+    idx = int(year) - PLAN_BASE
     years = list(years or [])
     if 0 <= idx < len(years):
         return float(years[idx] or 0)
@@ -2681,9 +2703,16 @@ def budget_plan_year(state: dict) -> int:
 
 
 def straighten_plan(state: dict) -> None:
-    """Keep the 10 year columns in order. Do not invent or clear a current estimate."""
+    """Keep plan amounts on the same calendar year. Old files stored 2026 in the first slot."""
+    if state.get("plan_base") != PLAN_BASE:
+        for p in state.get("ymp") or []:
+            years = list(p.get("years") or [])
+            years = [0.0] + years
+            p["years"] = (years + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
+        state["plan_base"] = PLAN_BASE
+        return
     for p in state.get("ymp") or []:
-        p["years"] = (list(p.get("years") or []) + [0.0] * 10)[:10]
+        p["years"] = (list(p.get("years") or []) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
 
 
 def _rgb(h: str) -> RGBColor:
@@ -2855,7 +2884,7 @@ def presentation_data(state: dict) -> dict:
             continue
         for i, amt in enumerate(years[:10]):
             if float(amt or 0) > 1:
-                ranked.append((0 if i >= 1 else 1, i, -float(amt), desc, str(NOW_YEAR + i)))
+                ranked.append((0 if i >= 1 else 1, i, -float(amt), desc, str(PLAN_BASE + i)))
     ranked.sort()
     for _a, _i, _amt, desc, year in ranked:
         if desc in seen:
@@ -3444,14 +3473,12 @@ def meeting_pack(state: dict) -> dict:
 
     years = []
     start = plan_start_year(state)
-    for i in range(10):
+    for i, cal in enumerate(plan_column_years(state)):
         amt = 0.0
         for proj in state.get("ymp") or []:
-            ys = proj.get("years") or []
-            if i < len(ys):
-                amt += float(ys[i] or 0)
+            amt += plan_amount(proj.get("years") or [], cal)
         if amt > 1 or any(float(x or 0) > 1 for proj in (state.get("ymp") or []) for x in (proj.get("years") or [])):
-            years.append({"label": str(start + i), "amount": amt})
+            years.append({"label": year_heading(state, cal), "amount": amt})
     if years and not any(y["amount"] > 1 for y in years):
         years = []
 
@@ -5041,6 +5068,7 @@ def generate_excel(state: dict) -> BytesIO:
 
     ymp = wb.create_sheet("10 YMP")
     start_y = plan_start_year(state)
+    budget_col_year = financial_year_pair(state)[0]
     ymp["A2"] = "10 YEAR MAINTENANCE PLAN"
     ymp["A2"].font = Font(bold=True, size=12, color=NAVY)
     ymp["C2"] = (state.get("complex_name") or "").upper()
@@ -5049,7 +5077,7 @@ def generate_excel(state: dict) -> BytesIO:
     ymp["A3"].font = Font(italic=True, size=9, color="666666")
     ymp.row_dimensions[1].height = 64
     brand(ymp, "A1")
-    headers = ["PROJECTS", "First Cycle", "Frequency of Cycles", "Current Estimate"] + [str(start_y + i) for i in range(10)] + ["Notes"]
+    headers = ["PROJECTS", "First Cycle", "Frequency of Cycles", "Current Estimate"] + [year_heading(state, y) for y in plan_column_years(state)] + ["Notes"]
     sub = ["", "", "", ""] + [f"Year {i+1}" for i in range(10)] + [""]
     for i, h in enumerate(headers, 1):
         c = ymp.cell(4, i, h)
@@ -5085,10 +5113,10 @@ def generate_excel(state: dict) -> BytesIO:
         est = float(p.get("estimate") or 0)
         if est:
             inp(ymp.cell(rr, 4), est, MONEY)
-        for y in range(10):
-            val = float(years[y] if y < len(years) else 0)
+        for y, cal in enumerate(plan_column_years(state)):
+            val = plan_amount(years, cal)
             inp(ymp.cell(rr, 5 + y), val, MONEY)
-            if val and y == 0:
+            if val and cal == budget_col_year:
                 ymp.cell(rr, 5 + y).font = Font(bold=True, color="9C0006")
         note_cell = ymp.cell(rr, 15, p.get("note") or "")
         note_cell.alignment = Alignment(wrap_text=True, vertical="center")
@@ -5104,8 +5132,8 @@ def generate_excel(state: dict) -> BytesIO:
     res.row_dimensions[1].height = 64
     brand(res)
     fy_start, fy_end = financial_year_pair(state)
-    actual_label = f"{fy_start - 1}/{fy_start}"
-    budget_label = f"{fy_start}/{fy_end}"
+    actual_label = actual_year_label(state)
+    budget_label = budget_year_label(state)
     plan_year = budget_plan_year(state)
     found_years = re.findall(r"20\d{2}", state.get("fin_year") or "")
     budget_year = int(found_years[0]) if found_years else (NOW_YEAR + 1)
@@ -5468,6 +5496,7 @@ def generate_excel(state: dict) -> BytesIO:
         "sections": state.get("sections") or {},
         "pq": state.get("pq"),
         "ymp": state.get("ymp") or [],
+        "plan_base": PLAN_BASE,
         "has_master_hoa": bool(state.get("has_master_hoa")),
         "insurance_mode": state.get("insurance_mode") or "levy",
         "insurance_bill_yearly": float(state.get("insurance_bill_yearly") or 0),
@@ -5710,9 +5739,8 @@ def _apply_budget_sheet(wb, data: dict, wb_values=None) -> None:
 
 def _put_budget_year_amount(data: dict, desc: str, amount: float) -> None:
     """A yellow budget-year rand on the reserve sheet wins, and is written onto the plan."""
-    _start, end = financial_year_pair(data)
-    year = end
-    idx = year - NOW_YEAR
+    year = budget_plan_year(data)
+    idx = year - PLAN_BASE
     items = data.setdefault("sections", {}).setdefault("special", [])
     hit = next((it for it in items if norm(it.get("desc") or "") == norm(desc)), None)
     if hit is None:
@@ -5722,19 +5750,19 @@ def _put_budget_year_amount(data: dict, desc: str, amount: float) -> None:
         hit["this_budget"] = amount
     else:
         hit["yearly"] = amount
-    if not 0 <= idx < 10:
+    if not 0 <= idx < PLAN_SLOTS:
         return
     plans = data.setdefault("ymp", [])
     plan = next((p for p in plans if norm(p.get("desc") or "") == norm(desc)), None)
     if plan is None:
-        years = [0.0] * 10
+        years = [0.0] * PLAN_SLOTS
         years[idx] = amount
         plans.append({
             "desc": desc, "years": years, "first_cycle": "", "freq": "",
             "estimate": 0.0, "note": "",
         })
     else:
-        years = (list(plan.get("years") or []) + [0.0] * 10)[:10]
+        years = (list(plan.get("years") or []) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
         years[idx] = amount
         plan["years"] = years
 
@@ -7046,8 +7074,8 @@ def _pr_grids(state: dict, approved: float, current_m: float) -> dict:
     nxt = reserve_project_spend(state)
     by = budget_calendar_year(state)
     fy_start, fy_end = financial_year_pair(state)
-    actual_label = f"{fy_start - 1}/{fy_start}"
-    budget_label = f"{fy_start}/{fy_end}"
+    actual_label = actual_year_label(state)
+    budget_label = budget_year_label(state)
     plan_note = f"The {budget_label} plan. The {actual_label} column subtracts what was spent, not what was only budgeted."
     close_d = opening + last_r + reserve_interest(state, "actual") + float(state.get("reserve_paid_over_actual") or 0) - spent
     close_f = close_d + reserve + reserve_interest(state, "yearly") + float(state.get("reserve_paid_over_budget") or 0) - nxt
@@ -8296,6 +8324,10 @@ def main():
                     st.session_state.pq = data["pq"]
                 if data.get("ymp"):
                     st.session_state.ymp = data["ymp"]
+                st.session_state.plan_base = data.get("plan_base")
+                if st.session_state.plan_base != PLAN_BASE:
+                    st.session_state.plan_base = None
+                straighten_plan(st.session_state)
                 for k in (
                     "has_master_hoa", "insurance_mode", "insurance_bill_yearly", "auto_csos",
                     "reserve_mode", "reserve_pct", "reserve_amount", "reserve_balance", "reserve_paid_over_actual", "reserve_paid_over_budget", "reserve_bill", "scheme_type", "special_in_ordinary",
@@ -8422,13 +8454,13 @@ def main():
    - **100% of this year’s Repairs and Maintenance**.
 6. Choose how owners pay it. An extra line on the invoice is the usual choice. **Added into the ordinary levy** puts it inside the one levy. The PQ still shows both parts.
 7. Leave **Pay the 10-year projects from the ordinary levy** off. The reserve pays those jobs.
-8. On the jobs list, **Budgeted** is what was allowed and **Spent** is what was paid. The closing uses Spent. Click **Save reserve jobs**.
+8. On the jobs list, **Budgeted** and **Spent** are the year before the year on the left. The next column is the budget year. The closing uses Spent. Click **Save reserve jobs**.
 
 ### 10-year plan
-1. Type the project, the year and the amount, or paste the plan.
-2. Click **Save 10-year plan**. That replaces the old plan. A row you delete stays deleted.
-3. The year you are budgeting goes to the reserve sheet, under the actual year. Later years stay on this tab.
-4. The amounts here are not in the ordinary levy unless you ticked that box on Reserve fund.
+1. The year on the left is the budget year. The spend is the year before it. For 01-07-2026 / 30-06-2027, the budget column is 2026/2027 and the spend is 2025/2026.
+2. A July to June complex shows 2025/2026, 2026/2027. A January to December complex shows 2026, 2027.
+3. Type the project, the year and the amount, or paste the plan. Click **Save 10-year plan**. That writes those two years onto the Reserve fund tab.
+4. A row you delete stays deleted. Later years stay on this tab.
 
 ### PQ / Levies
 1. Load the unit file here or in the sidebar. If the PQ column is 0, the app uses Ratio 1.
@@ -9058,8 +9090,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         box_help("plan")
         by = budget_calendar_year(st.session_state)
         fy_start, fy_end = financial_year_pair(st.session_state)
-        actual_label = f"{fy_start - 1}/{fy_start}"
-        budget_label = f"{fy_start}/{fy_end}"
+        actual_label = actual_year_label(st.session_state)
+        budget_label = budget_year_label(st.session_state)
         st.markdown("**Reserve actual vs budget**")
         st.caption(
             "Upload the WeConnectU Actual vs Budget file when it has the reserve or 10-year section. "
@@ -9090,8 +9122,9 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         st.markdown(f"**Jobs — {actual_label} budgeted, and the {budget_label} budget**")
         st.caption(
             "These rows come from the 10-year plan. "
-            f"Budgeted is the {actual_label} amount. That is what that year allowed. Spent is what the reserve paid. "
-            f"{budget_label} is the budget you are preparing. It is the next column of the plan, not the {fy_start} column. "
+            f"The year on the left is the budget year, {budget_label}. "
+            f"Budgeted is what {actual_label} allowed. Spent is what the reserve paid in {actual_label}. "
+            f"{budget_label} is the budget you are preparing. "
             "Save, then download. On the Excel sheet the actual year is listed first. The budget year is underneath, in yellow. "
             "Only Agreed reserve is yellow in the top block. Last year’s contribution and the opening balance are locked. "
             "The closing subtracts Spent. It does not subtract Budgeted."
@@ -9120,7 +9153,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 "Spent": spent,
                 "Over / under": spent - allowed,
                 budget_label: plan_amount(p.get("years") or [], fy_start),
-                "Notes": "" if str(old.get("note") or "").startswith("2026 is this year") else (old.get("note") or ""),
+                "Notes": "" if re.match(r"20\d{2} is (this|the budget) year", str(old.get("note") or "")) else (old.get("note") or ""),
             })
         for key, old in special_by.items():
             if key in seen_jobs or re.fullmatch(r"special project \d+|maintenance project \d+", key):
@@ -9169,8 +9202,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             if st.button("Save reserve jobs", type="primary"):
                 plan_rows = st.session_state.setdefault("ymp", [])
                 specials = st.session_state.sections.setdefault("special", [])
-                year_idx = fy_start - NOW_YEAR
-                start_idx = (fy_start - 1) - NOW_YEAR
+                year_idx = fy_start - PLAN_BASE
+                start_idx = (fy_start - 1) - PLAN_BASE
                 for _, rec in edited_jobs.iterrows():
                     desc = str(rec.get("Job") or "").strip()
                     if not desc:
@@ -9194,16 +9227,16 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                         hit["note_edited"] = True
                     plan = next((p for p in plan_rows if norm(p.get("desc") or "") == norm(desc)), None)
                     if plan is None:
-                        years = [0.0] * 10
+                        years = [0.0] * PLAN_SLOTS
                         plan = {
                             "desc": desc, "years": years, "first_cycle": "", "freq": "",
                             "estimate": 0.0, "note": note,
                         }
                         plan_rows.append(plan)
-                    years = (list(plan.get("years") or []) + [0.0] * 10)[:10]
-                    if 0 <= start_idx < 10:
+                    years = (list(plan.get("years") or []) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
+                    if 0 <= start_idx < PLAN_SLOTS:
                         years[start_idx] = budgeted
-                    if 0 <= year_idx < 10:
+                    if 0 <= year_idx < PLAN_SLOTS:
                         years[year_idx] = nxt
                     plan["years"] = years
                 st.session_state["_nonce_reserve_jobs"] = reserve_nonce + 1
@@ -9390,12 +9423,12 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         st.subheader("10-year maintenance plan")
         st.caption(
             "Type the plan, or paste it from Excel, including the year headings. "
-            "First cycle is the year the job starts, for example 2025. Leave it blank if the rands are already in the year columns. "
-            "Frequency is not a year. 10 means every 10 years. 3 means every 3 years. Leave it blank if the years are already filled. "
-            "Current estimate is the whole project cost, if you have one. It is not 2026 and not 2027. "
-            f"The {NOW_YEAR} column is this budget when the year on the left starts in {NOW_YEAR}. "
-            f"When the budget starts in a later year, that later column is the yellow list under the actual year on the reserve sheet. "
-            "Type the year and the amount here. Save writes it to the Reserve fund tab and to the Excel sheet. "
+            "The year on the left is the budget year, not the actual year. "
+            f"For {budget_year_label(st.session_state)}, the spend year is {actual_year_label(st.session_state)}. "
+            "A July to June complex shows 2025/2026 and 2026/2027. A January to December complex shows 2026 and 2027. "
+            "First cycle is the year the job starts. Frequency is not a year. 10 means every 10 years. "
+            "Current estimate is the whole project cost. It is not one of the year columns. "
+            "Save writes the spend year and the budget year to the Reserve fund tab and to the Excel sheet. "
             "Spent, on the Reserve fund tab, is what was paid. The closing subtracts Spent, not the plan amount."
         )
         ymp_up = st.file_uploader("Upload 10-year plan Excel (or last year’s budget workbook)", type=["xlsx", "xls"], key="ymp_xlsx")
@@ -9440,7 +9473,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                         "Copy from the 2025  2026  2027 row down to the last project, and keep the empty cells."
                     )
         ymp_rows = []
-        ylabels = [str(NOW_YEAR + i) for i in range(10)]
+        ylabels = [year_heading(st.session_state, y) for y in plan_column_years(st.session_state)]
+        col_years = plan_column_years(st.session_state)
         for p in st.session_state.ymp:
             if not (p.get("desc") or "").strip() and not any(abs(float(y or 0)) > 0.5 for y in (p.get("years") or [])):
                 continue
@@ -9450,9 +9484,9 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 "Frequency": p.get("freq") or "",
                 "Current estimate": float(p.get("estimate") or 0),
             }
-            years = p.get("years") or [0] * 10
-            for i in range(10):
-                rec[ylabels[i]] = float(years[i] if i < len(years) else 0)
+            years = p.get("years") or [0] * PLAN_SLOTS
+            for i, cal in enumerate(col_years):
+                rec[ylabels[i]] = plan_amount(years, cal)
             rec["Note"] = p.get("note") or ""
             ymp_rows.append(rec)
         if not ymp_rows:
@@ -9472,9 +9506,17 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         st.caption("Scroll to the right for the later years. Click a project name to see the full words. The note from the right of the plan is in the Note column.")
         if st.button("Save 10-year plan", type="primary"):
             kept = []
+            old_by_name = {norm(p.get("desc") or ""): p for p in (st.session_state.ymp or [])}
             for _, r in ed.iterrows():
                 desc = clean_note(r.get("Project"))
-                years = [cell_float(r.get(ylabels[i])) or cell_float(r.get(f"Year {i+1}")) for i in range(10)]
+                years = [0.0] * PLAN_SLOTS
+                prev = old_by_name.get(norm(desc or ""))
+                if prev:
+                    years = (list(prev.get("years") or []) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
+                for i, cal in enumerate(col_years):
+                    idx = cal - PLAN_BASE
+                    if 0 <= idx < PLAN_SLOTS:
+                        years[idx] = cell_float(r.get(ylabels[i])) or 0.0
                 if not desc and not any(abs(y) > 0.5 for y in years):
                     continue
                 kept.append({
