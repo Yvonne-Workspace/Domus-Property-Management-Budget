@@ -1206,10 +1206,10 @@ def reserve_project_spend(state: dict) -> float:
         for r in state["sections"].get("special") or []:
             if norm(r.get("desc") or "") in names:
                 continue
-            if year == NOW_YEAR:
-                total += max(0.0, float(r.get("this_budget") or 0))
-            elif year == NOW_YEAR + 1:
-                total += max(0.0, float(r.get("yearly") or 0))
+            amount = float(r.get("yearly") or 0)
+            if amount < 0.5:
+                amount = float(r.get("this_budget") or 0)
+            total += max(0.0, amount)
     for key in ("expenditure", "rm", "personnel", "tax"):
         for r in state["sections"].get(key) or []:
             total += reserve_funded_next(state, r)
@@ -6499,11 +6499,15 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
                 if not desc:
                     continue
                 hit = next((p for p in plan_rows if norm(p.get("desc") or "") == norm(desc)), None)
-                years = (list((hit or {}).get("years") or []) + [0.0] * 10)[:10]
-                years[1] = float(r.get("yearly") or 0)
+                years = (list((hit or {}).get("years") or []) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
+                slot = budget_plan_year(st.session_state) - PLAN_BASE
+                if 0 <= slot < PLAN_SLOTS:
+                    years[slot] = float(r.get("yearly") or 0)
                 if hit is None:
                     r["manual"] = True
-                    years[0] = float(r.get("this_budget") or 0)
+                    spend = slot - 1
+                    if 0 <= spend < PLAN_SLOTS:
+                        years[spend] = float(r.get("this_budget") or 0)
                     plan_rows.append({
                         "desc": desc,
                         "years": years,
@@ -9190,14 +9194,9 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             if "actual_budget" in old:
                 budgeted = float(old.get("actual_budget") or 0)
             else:
-                budgeted = float(old.get("this_budget") or 0) if fy_start == NOW_YEAR else 0.0
+                budgeted = float(old.get("this_budget") or 0)
             spent = float(old.get("actual") or 0)
-            if fy_end == NOW_YEAR + 1:
-                nxt = float(old.get("yearly") or 0)
-            elif fy_end == NOW_YEAR:
-                nxt = float(old.get("this_budget") or 0)
-            else:
-                nxt = 0.0
+            nxt = float(old.get("yearly") or 0)
             job_rows.append({
                 "Job": desc,
                 "Budgeted": budgeted,
