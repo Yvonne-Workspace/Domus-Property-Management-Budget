@@ -8164,6 +8164,7 @@ def main():
     ordinary_only_m = ordinary_only / 12
     last_year_m = (actual_year_full / 12.0) if actual_year_full > 0.5 else 0.0
     levy_pct = 0.0 if last_year_m == 0 else (ordinary_only_m / last_year_m) * 100 - 100
+    pay_now_pct = 0.0 if shown_now < 0.5 else (ordinary_only_m / shown_now) * 100 - 100
 
     if actual_year > 0 and ord_amt > 0 and 8 <= (ord_amt / actual_year) <= 15:
         st.error(
@@ -8175,9 +8176,12 @@ def main():
         )
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Ordinary levy now (monthly)", money(shown_now))
-    m2.metric("Ordinary levy next year (monthly)", money(ordinary_only_m), delta=f"{levy_pct:+.1f}% vs last year")
-    m3.metric("Approved ordinary levy", money(approved))
+    m1.metric("Last year’s levy, a month", money(last_year_m))
+    m2.metric("Next year’s levy, a month", money(ordinary_only_m), delta=f"{levy_pct:+.1f}% vs last year")
+    if current_m > 0.5 and abs(current_m - last_year_m) > 0.5:
+        m3.metric("What they pay now, a month", money(current_m), delta=f"{pay_now_pct:+.1f}% from this debit")
+    else:
+        m3.metric("Approved levy for the year", money(ordinary_only))
     _last_reserve = 0.0
     for _rr in s.get("levy") or []:
         if family(_rr.get("desc") or "") == "reserve":
@@ -8189,7 +8193,10 @@ def main():
         money(_reserve_now),
         delta=None if _reserve_pct is None else f"{_reserve_pct:+.1f}%",
     )
-    st.caption("The ordinary levy % is on the Budget sheet only. The reserve % is on the Reserve sheet only. They are not on the same page, and neither % is on the PQ sheet.")
+    st.caption(
+        "Next year’s % is against last year’s ordinary levy. It is the same % as the budget sheet. "
+        "It is not the change from this month’s debit. The reserve % stands on its own."
+    )
     xanadu_left = 0.0
     for r in (s.get("expenditure") or []) + (s.get("hoa_expense") or []):
         d = (r.get("desc") or "").lower()
