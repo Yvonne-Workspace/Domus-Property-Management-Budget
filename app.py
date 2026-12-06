@@ -8201,6 +8201,14 @@ def main():
         "Next year’s % is against last year’s ordinary levy. It is the same % as the budget sheet. "
         "It is not the change from this month’s debit. The reserve % stands on its own."
     )
+    if current_m > 0.5 and last_year_m > current_m + 1:
+        drop = (last_year_m - current_m) / last_year_m * 100.0
+        st.warning(
+            f"Owners already pay less than last year’s levy. Today’s debit is {money(current_m)} a month. "
+            f"Last year’s levy was {money(last_year_m)} a month. That decrease is about {drop:.1f}%. "
+            f"The {levy_pct:+.1f}% puts the new levy next to last year’s figure, not next to today’s debit. "
+            f"From today’s debit the ordinary levy moves {pay_now_pct:+.1f}%. That is the levy change on the PQ."
+        )
     xanadu_left = 0.0
     for r in (s.get("expenditure") or []) + (s.get("hoa_expense") or []):
         d = (r.get("desc") or "").lower()
