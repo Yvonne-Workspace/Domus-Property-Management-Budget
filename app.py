@@ -2507,7 +2507,7 @@ def parse_ymp_sheet(df, start_year: int | None = None) -> list:
         by_year = {}
         for col, yr in cal_pairs:
             by_year.setdefault(yr, col)
-        year_cols = [by_year.get(start_year + k) for k in range(10)]
+        year_cols = [by_year.get(PLAN_BASE + k) for k in range(PLAN_SLOTS)]
     first_year_col = min((c for c in year_cols if c is not None), default=None)
     estimate_col = first_col = freq_col = None
     if header_row is not None:
@@ -2559,7 +2559,7 @@ def parse_ymp_sheet(df, start_year: int | None = None) -> list:
                     years.append(0.0)
                 else:
                     years.append(float(num(cells[c]) or 0))
-            years = (years + [0.0] * 10)[:10]
+            years = (years + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
         else:
             plain_desc, plain_first, plain_freq, years = _plain_plan_fields(cells)
             if plain_desc:
@@ -2599,7 +2599,7 @@ def parse_ymp_sheet(df, start_year: int | None = None) -> list:
                 note = s
         projects.append({
             "desc": desc,
-            "years": (list(years) + [0.0] * 10)[:10],
+            "years": (list(years) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS],
             "first_cycle": first,
             "freq": freq,
             "estimate": est,
@@ -5382,8 +5382,9 @@ def generate_excel(state: dict) -> BytesIO:
             spent = abs(float(it.get("actual") or 0))
             on_plan = norm(desc) in by_plan
             if on_plan:
-                budgeted = _year_amt(desc, (fy_start - 1) - start_y)
-                nxt = _year_amt(desc, fy_start - start_y)
+                plan_years = (by_plan.get(norm(desc)) or {}).get("years") or []
+                budgeted = plan_amount(plan_years, fy_start - 1)
+                nxt = plan_amount(plan_years, fy_start)
             else:
                 budgeted = abs(float(it.get("actual_budget") or it.get("this_budget") or 0))
                 nxt = abs(float(it.get("yearly") or 0))
@@ -6042,9 +6043,10 @@ def restore_from_app_excel(uploaded) -> dict:
             _read_meeting_from_sheet(wb, packed)
             if "10 YMP" in wb.sheetnames:
                 rows = [list(row) for row in wb["10 YMP"].iter_rows(values_only=True)]
-                projects = parse_ymp_sheet(pd.DataFrame(rows), NOW_YEAR) if rows else []
+                projects = parse_ymp_sheet(pd.DataFrame(rows), PLAN_BASE) if rows else []
                 if projects:
                     packed["ymp"] = projects
+                    packed["plan_base"] = PLAN_BASE
             if "RESERVE" in wb.sheetnames:
                 _read_reserve_jobs(wb["RESERVE"], packed)
             try:
@@ -6156,7 +6158,7 @@ def restore_from_app_excel(uploaded) -> dict:
     ymp_name = next((n for k, n in names.items() if "ymp" in k or "10" in k or "maintenance" in k), None)
     if ymp_name:
         ymp = pd.read_excel(xl, sheet_name=ymp_name, header=None)
-        projects = parse_ymp_sheet(ymp, NOW_YEAR)
+        projects = parse_ymp_sheet(ymp, PLAN_BASE)
         if projects:
             out["ymp"] = projects
     return out
