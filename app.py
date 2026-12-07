@@ -2040,6 +2040,28 @@ def _pq_from_frame(raw: pd.DataFrame) -> tuple[list, str]:
     return clean.to_dict("records"), msg
 
 
+def equal_pq_records(count: int = 0, names: list | None = None) -> list:
+    """Every unit the same share. The last unit takes the rounding so the ratios add to 1."""
+    labels = [str(x).strip() for x in (names or []) if str(x).strip()]
+    if not labels:
+        n = int(count or 0)
+        if n < 1:
+            return []
+        labels = [f"Unit {i}" for i in range(1, n + 1)]
+    n = len(labels)
+    share = round(1.0 / n, 10)
+    running = 0.0
+    records = []
+    for i, label in enumerate(labels):
+        if i == n - 1:
+            pq = round(1.0 - running, 10)
+        else:
+            pq = share
+            running = round(running + share, 10)
+        records.append({"Unit": label, "PQ": pq})
+    return records
+
+
 def parse_pq_upload(uploaded):
     """WeConnectU unit file, a two-column sheet, or this app’s workbook (the PQ sheet, not the first tab)."""
     name = str(getattr(uploaded, "name", "") or "").lower()
@@ -8346,6 +8368,28 @@ def main():
                 st.rerun()
             except Exception as e:
                 st.error(f"Could not read PQ file: {e}")
+        st.caption("No file? An HOA where every unit pays the same does not need PQs. Type the number of units, or paste the names.")
+        st.number_input(
+            "Units, if they all pay the same",
+            min_value=0,
+            step=1,
+            key="equal_unit_count",
+        )
+        st.text_area(
+            "Unit names, one per line (optional)",
+            key="equal_unit_names",
+            height=68,
+            placeholder="Leave blank for Unit 1, Unit 2, ...",
+        )
+        if st.button("All units pay the same"):
+            names = [ln.strip() for ln in str(st.session_state.get("equal_unit_names") or "").splitlines() if ln.strip()]
+            records = equal_pq_records(int(st.session_state.get("equal_unit_count") or 0), names)
+            if not records:
+                st.error("Type how many units, or paste one name per line.")
+            else:
+                st.session_state.pq = records
+                st.session_state.msg = f"{len(records)} units. Each pays the same. Ratios add to 1."
+                st.rerun()
 
         st.header("Keep your work")
         st.caption("Do not click Start over. Download Excel, then Restore it here. New downloads restore 100% (the file keeps a hidden copy of your numbers).")
@@ -8427,7 +8471,7 @@ def main():
 2. Type the **financial year**, for example 01-01-2027 / 31-12-2027.
 3. Load the financial statement PDF for the line names.
 4. Load the WeConnectU Excel for last year’s rands. Click **Load Excel**.
-5. Load the unit file and click **Load PQs**. The ratios must add up to about 1.
+5. Load the unit file and click **Load PQs**. The ratios must add up to about 1. If every unit pays the same, do not load a file. Type the number of units and click **All units pay the same**.
 6. If the Actual column is only part of a year, set **Months covered**. 12 means a full year. Do not stretch unless you mean to.
 7. **Current ordinary levy — all units, one month** is what owners pay now. Add one month of ordinary levy for every unit. Do not type last year’s levy divided by 12.
 
@@ -9309,7 +9353,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
 
     with tabs[10]:
         st.subheader("PQ / levy schedule")
-        st.caption("Choose the unit ratio Excel here. WeConnectU’s PQ column is often 0 — we use Ratio 1. The ratios must add to 1.000.")
+        st.caption("Choose the unit ratio Excel here, or use All units pay the same on the left when every home pays the same. WeConnectU’s PQ column is often 0 — we use Ratio 1. The ratios must add to 1.000.")
         pq_here = st.file_uploader(
             "Upload unit ratios",
             type=["xlsx", "xls", "xlsm", "csv"],
@@ -9327,7 +9371,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 except Exception as e:
                     st.error(f"Could not read this ratio file: {e}")
         if not st.session_state.pq:
-            st.info("No PQs loaded yet. On the left, choose the unit PQs Excel and click Load PQs.")
+            st.info("No PQs loaded yet. On the left, load a unit file, or type how many units and click All units pay the same.")
         else:
             prev = pd.DataFrame(st.session_state.pq)
             if "Unit" not in prev.columns:
