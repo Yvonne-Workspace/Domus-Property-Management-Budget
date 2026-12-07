@@ -2553,7 +2553,7 @@ def _explode_amount_list(cell: str) -> list[str]:
         return [cell]
     protected = re.sub(r"\d{1,3}(?: \d{3})+,\d{1,2}", lambda m: m.group(0).replace(",", "\x00"), s)
     protected = re.sub(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", lambda m: m.group(0).replace(",", "\x00"), protected)
-    protected = re.sub(r"\d+,\d{1,2}", lambda m: m.group(0).replace(",", "\x00"), protected)
+    protected = re.sub(r"(?<!\d)\d+,\d{2}(?!\d)", lambda m: m.group(0).replace(",", "\x00"), protected)
     if "," not in protected:
         return [cell]
     return [p.strip().replace("\x00", ",") for p in protected.split(",")]
@@ -2581,7 +2581,7 @@ def _split_plan_line(line: str) -> list[str]:
             lambda m: m.group(1).replace(",", "\x00"),
             protected,
         )
-        protected = re.sub(r"(?<!\d)(\d+,\d{1,2})", lambda m: m.group(1).replace(",", "\x00"), protected)
+        protected = re.sub(r"(?<!\d)(\d+,\d{2})(?!\d)", lambda m: m.group(1).replace(",", "\x00"), protected)
         parts = []
         for p in protected.split(","):
             p = p.strip().replace("\x00", ",").strip()
