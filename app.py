@@ -1955,10 +1955,12 @@ def _dedupe_headers(headers: list) -> list:
 
 
 def _pq_from_frame(raw: pd.DataFrame) -> tuple[list, str]:
-    """Find a header row with a unit column and a PQ / ratio column. Sum near 100 is treated as percent."""
+    """Find a header row with a unit column and a PQ / ratio column. Sum near 100 is treated as percent.
+    An empty PQ column still loads. Every unit then pays the same."""
     if raw is None or raw.empty:
         raise ValueError("Empty sheet.")
     header_idx = None
+    unit_only = None
     for i in range(min(25, len(raw))):
         cells = [str(v).strip().lower() for v in raw.iloc[i].tolist()]
         has_unit = any(re.search(r"unit|erf|stand|plot|door|owner|customer|section|\bcode\b", c) for c in cells)
@@ -1966,8 +1968,12 @@ def _pq_from_frame(raw: pd.DataFrame) -> tuple[list, str]:
         if has_unit and has_pq:
             header_idx = i
             break
+        if has_unit and unit_only is None:
+            unit_only = i
     if header_idx is None:
-        raise ValueError("No header row with a unit and a PQ or ratio column.")
+        header_idx = unit_only
+    if header_idx is None:
+        raise ValueError("No header row with a unit column.")
     cols = _dedupe_headers(raw.iloc[header_idx].tolist())
     body = raw.iloc[header_idx + 1 :].copy()
     body.columns = cols
@@ -1986,7 +1992,7 @@ def _pq_from_frame(raw: pd.DataFrame) -> tuple[list, str]:
     if unit_col is None:
         for c in unit_candidates:
             sample = body[c].astype(str).head(25)
-            if sample.str.contains(r"[A-Za-z]", regex=True).any():
+            if sample.str.contains(r"[A-Za-z0-9]", regex=True).any():
                 unit_col = c
                 break
     if unit_col is None and unit_candidates:
@@ -2017,8 +2023,24 @@ def _pq_from_frame(raw: pd.DataFrame) -> tuple[list, str]:
             nums = pd.to_numeric(body[ratio1], errors="coerce").fillna(0.0)
             if float(nums[nums > 0].sum()) > 0:
                 pq_col = ratio1
-    if not unit_col or not pq_col:
-        raise ValueError("Need a unit column and a PQ or ratio column. Found: " + ", ".join(cols))
+    if not unit_col:
+        raise ValueError("Need a unit column. Found: " + ", ".join(str(c) for c in cols))
+
+    names = body[unit_col].astype(str).str.strip()
+    names = names[~names.str.lower().isin({"", "nan", "none", "total", "totals"})]
+    names = names[~names.str.contains(r"^total\b", case=False, na=False)]
+    labels = [x for x in names.tolist() if str(x).strip()]
+    if not labels:
+        raise ValueError(f"No unit rows under {unit_col}.")
+
+    def _same(reason: str):
+        records = equal_pq_records(0, labels)
+        return records, (
+            f"Loaded {len(records)} units. {reason} Each unit pays the same. Ratios add to 1."
+        )
+
+    if not pq_col:
+        return _same("The PQ column was empty.")
 
     clean = pd.DataFrame({
         "Unit": body[unit_col].astype(str).str.strip(),
@@ -2029,6 +2051,8 @@ def _pq_from_frame(raw: pd.DataFrame) -> tuple[list, str]:
     if clean.empty:
         raise ValueError(f"No unit rows under {unit_col}.")
     total = float(clean["PQ"].sum())
+    if total < 0.0001:
+        return _same("The PQ column was empty.")
     note = ""
     if 50 < total < 150:
         clean["PQ"] = clean["PQ"] / 100.0
@@ -8359,7 +8383,7 @@ def main():
             type=["csv", "xlsx", "xls", "xlsm"],
             key="pq_sidebar",
         )
-        st.caption("WeConnectU’s unit file, or this budget’s Excel after you correct the PQ sheet. Then click Load PQs. The ratios must add to 1.")
+        st.caption("WeConnectU’s unit file, or this budget’s Excel after you correct the PQ sheet. Then click Load PQs. If the PQ column is empty, every unit pays the same. The ratios must add to 1.")
         if pq_up and st.button("Load PQs"):
             try:
                 records, msg = parse_pq_upload(pq_up)
@@ -8471,7 +8495,7 @@ def main():
 2. Type the **financial year**, for example 01-01-2027 / 31-12-2027.
 3. Load the financial statement PDF for the line names.
 4. Load the WeConnectU Excel for last year’s rands. Click **Load Excel**.
-5. Load the unit file and click **Load PQs**. The ratios must add up to about 1. If every unit pays the same, do not load a file. Type the number of units and click **All units pay the same**.
+5. Load the unit file and click **Load PQs**. The ratios must add up to about 1. If the PQ column is empty, or every unit pays the same, each home gets an equal share. You can also type the number of units and click **All units pay the same**.
 6. If the Actual column is only part of a year, set **Months covered**. 12 means a full year. Do not stretch unless you mean to.
 7. **Current ordinary levy — all units, one month** is what owners pay now. Add one month of ordinary levy for every unit. Do not type last year’s levy divided by 12.
 
