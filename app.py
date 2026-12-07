@@ -1660,19 +1660,45 @@ def section_for(desc: str) -> str:
 
 
 def num(v):
+    """A rand amount. 12 000,00 and 100 000,00 use a comma for cents. 1,200,000 uses commas for thousands."""
     if v is None or (isinstance(v, float) and pd.isna(v)):
         return None
     if isinstance(v, (int, float)):
         n = float(v)
         return 0.0 if abs(n) < 0.01 else n
-    s = str(v).strip()
+    s = str(v).strip().replace("\xa0", " ").replace("\u202f", " ")
     if not s or s in ("-", "–"):
         return 0.0
-    s2 = re.sub(r"[R$\s,]", "", s).replace("(", "-").replace(")", "")
+    neg = s.startswith("(") and s.endswith(")")
+    if neg:
+        s = s[1:-1].strip()
+    s = re.sub(r"[Rr](?=\s*\d)", "", s).replace("$", "").strip()
+    if s.startswith("-"):
+        neg = True
+        s = s[1:].strip()
+    s = s.replace(" ", "")
+    if not s:
+        return 0.0
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        if re.fullmatch(r"\d{1,3}(,\d{3})+", s):
+            s = s.replace(",", "")
+        elif re.fullmatch(r"\d+,\d{1,2}", s):
+            s = s.replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif s.count(".") > 1 and re.fullmatch(r"\d{1,3}(\.\d{3})+", s):
+        s = s.replace(".", "")
     try:
-        n = float(s2)
+        n = float(s)
     except ValueError:
         return None
+    if neg:
+        n = -n
     return 0.0 if abs(n) < 0.01 else n
 
 
@@ -2517,11 +2543,17 @@ def _plain_plan_fields(cells: list) -> tuple:
 
 
 def _explode_amount_list(cell: str) -> list[str]:
-    """'1,200,000, 0, 50,000' is three amounts. '1,200,000' stays one amount."""
+    """'1,200,000, 0, 50,000' is three amounts. '100 000,00' stays one amount."""
     s = str(cell or "").strip()
     if "," not in s or re.search(r"[A-Za-z]", s):
         return [cell]
-    protected = re.sub(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", lambda m: m.group(0).replace(",", "\x00"), s)
+    if re.fullmatch(r"-?\d{1,3}(?: \d{3})*,\d{1,2}", s) or re.fullmatch(r"-?\d+,\d{1,2}", s):
+        return [cell]
+    if re.fullmatch(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?", s):
+        return [cell]
+    protected = re.sub(r"\d{1,3}(?: \d{3})+,\d{1,2}", lambda m: m.group(0).replace(",", "\x00"), s)
+    protected = re.sub(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", lambda m: m.group(0).replace(",", "\x00"), protected)
+    protected = re.sub(r"\d+,\d{1,2}", lambda m: m.group(0).replace(",", "\x00"), protected)
     if "," not in protected:
         return [cell]
     return [p.strip().replace("\x00", ",") for p in protected.split(",")]
@@ -2543,11 +2575,13 @@ def _split_plan_line(line: str) -> list[str]:
         return out
     if "," in line:
         protected = re.sub(r'"[^"]*"', lambda m: m.group(0).replace(",", "\x00"), line)
+        protected = re.sub(r"\d{1,3}(?: \d{3})+,\d{1,2}", lambda m: m.group(0).replace(",", "\x00"), protected)
         protected = re.sub(
             r"(?<!\d)(\d{1,3}(?:,\d{3})+(?:\.\d+)?)",
             lambda m: m.group(1).replace(",", "\x00"),
             protected,
         )
+        protected = re.sub(r"(?<!\d)(\d+,\d{1,2})", lambda m: m.group(1).replace(",", "\x00"), protected)
         parts = []
         for p in protected.split(","):
             p = p.strip().replace("\x00", ",").strip()
