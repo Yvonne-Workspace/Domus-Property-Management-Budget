@@ -2536,6 +2536,11 @@ def _split_plan_line(line: str) -> list[str]:
         for c in cells:
             out.extend(_explode_amount_list(c))
         return out
+    if re.search(r"\s{2,}", line):
+        out = []
+        for c in re.split(r"\s{2,}", line):
+            out.extend(_explode_amount_list(c.strip()))
+        return out
     if "," in line:
         protected = re.sub(r'"[^"]*"', lambda m: m.group(0).replace(",", "\x00"), line)
         protected = re.sub(
@@ -2550,11 +2555,6 @@ def _split_plan_line(line: str) -> list[str]:
                 p = p[1:-1].replace('"', "").strip()
             parts.append(p)
         return parts
-    if re.search(r"\s{2,}", line):
-        out = []
-        for c in re.split(r"\s{2,}", line):
-            out.extend(_explode_amount_list(c.strip()))
-        return out
     return [line.strip()]
 
 
