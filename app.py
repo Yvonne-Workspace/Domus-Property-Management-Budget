@@ -2516,16 +2516,55 @@ def _plain_plan_fields(cells: list) -> tuple:
     return desc, first, freq, (years + [0.0] * 10)[:10]
 
 
+def _explode_amount_list(cell: str) -> list[str]:
+    """'1,200,000, 0, 50,000' is three amounts. '1,200,000' stays one amount."""
+    s = str(cell or "").strip()
+    if "," not in s or re.search(r"[A-Za-z]", s):
+        return [cell]
+    protected = re.sub(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", lambda m: m.group(0).replace(",", "\x00"), s)
+    if "," not in protected:
+        return [cell]
+    return [p.strip().replace("\x00", ",") for p in protected.split(",")]
+
+
+def _split_plan_line(line: str) -> list[str]:
+    """Excel uses tabs. A typed line uses commas. A comma inside 1,200,000 is not a new column."""
+    line = line.replace("\xa0", " ").replace("\u202f", " ").rstrip("\r")
+    if "\t" in line:
+        cells = [c.strip() for c in line.split("\t")]
+        out = []
+        for c in cells:
+            out.extend(_explode_amount_list(c))
+        return out
+    if "," in line:
+        protected = re.sub(r'"[^"]*"', lambda m: m.group(0).replace(",", "\x00"), line)
+        protected = re.sub(
+            r"(?<!\d)(\d{1,3}(?:,\d{3})+(?:\.\d+)?)",
+            lambda m: m.group(1).replace(",", "\x00"),
+            protected,
+        )
+        parts = []
+        for p in protected.split(","):
+            p = p.strip().replace("\x00", ",").strip()
+            if len(p) >= 2 and p[0] == '"' and p[-1] == '"':
+                p = p[1:-1].replace('"', "").strip()
+            parts.append(p)
+        return parts
+    if re.search(r"\s{2,}", line):
+        out = []
+        for c in re.split(r"\s{2,}", line):
+            out.extend(_explode_amount_list(c.strip()))
+        return out
+    return [line.strip()]
+
+
 def parse_ymp_paste(text: str, start_year: int | None = None) -> list:
     rows = []
     for line in (text or "").splitlines():
         line = line.replace("\xa0", " ").rstrip()
         if not line.strip():
             continue
-        if "\t" in line:
-            rows.append([c.strip() for c in line.split("\t")])
-        else:
-            rows.append([c.strip() for c in re.split(r"\s{2,}", line)])
+        rows.append(_split_plan_line(line))
     if not rows:
         return []
     width = max(len(r) for r in rows)
