@@ -1554,7 +1554,7 @@ def family(desc: str) -> str | None:
         return "ins_bill"
     if "eskom" in d or ("fixed" in d and "electr" in d) or "meters recovered" in d:
         return "eskom"
-    if "reserve" in d:
+    if "reserve" in d and not re.search(r"interest|investment|market\s*link", d):
         return "reserve"
     if "special levy" in d:
         return "special_levy"
@@ -1586,7 +1586,7 @@ def family(desc: str) -> str | None:
         return "refuse_rec"
     if "interest" in d and "arrear" in d:
         return "int_arr"
-    if re.search(r"interest|investment|marketlink", d) and re.search(r"bank|invest|marketlink", d):
+    if re.search(r"interest|investment|marketlink", d) and re.search(r"bank|invest|marketlink|reserve", d) and "arrear" not in d:
         return "invest"
     if "penalty" in d:
         return "penalty"
@@ -4262,7 +4262,7 @@ def generate_excel(state: dict) -> BytesIO:
                 levy_rows["ordinary"] = r
             if fam == "csos_inc" or (is_own_scheme_csos(desc) and fam != "csos_exp" and "expense" not in desc.lower()):
                 levy_rows["csos"] = r
-            if fam == "reserve":
+            if fam == "reserve" and not interest_role(desc):
                 levy_rows["reserve"] = r
             if track_interest and norm(desc) in reserve_interest_names:
                 interest_rows.append(r)
@@ -4311,7 +4311,7 @@ def generate_excel(state: dict) -> BytesIO:
                 cell.border = THIN
                 cell.number_format = MONEY
                 cell.font = Font(name="Calibri", size=10)
-            elif fam == "reserve" and state.get("reserve_mode") in ("pct15", "15pct", "legal", "pct25", "pct") and levy_rows.get("ordinary"):
+            elif fam == "reserve" and not interest_role(desc) and state.get("reserve_mode") in ("pct15", "15pct", "legal", "pct25", "pct") and levy_rows.get("ordinary"):
                 fml(ws.cell(r, 6), "RESERVE!D8*12")
             elif fam == "reserve" and state.get("reserve_mode") == "rm100":
                 inp(ws.cell(r, 6), float(reserve_contribution(state) or y or 0), MONEY)
