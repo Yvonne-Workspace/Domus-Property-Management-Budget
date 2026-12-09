@@ -1452,7 +1452,7 @@ def pq_bill_lines(state: dict) -> list:
         add("Insurance", insurance_bill_amount(state))
     for r in s.get("levy", []):
         if family(r["desc"]) == "reserve" and not reserve_inside_levy(state) and (float(r.get("yearly") or 0) or float(r.get("actual") or 0)):
-            add("Reserve Fund", r.get("yearly"))
+            add("Reserve Fund", reserve_contribution(state), "equal" if state.get("reserve_bill") == "equal" else "pq")
             break
     for r in s.get("levy", []):
         if family(r["desc"]) == "csos_inc" and (float(r.get("yearly") or 0) or float(r.get("actual") or 0)):
@@ -5001,6 +5001,7 @@ def generate_excel(state: dict) -> BytesIO:
     pq.row_dimensions[7].height = 30
     levy_letter = get_column_letter(levy_inv["col"]) if levy_inv else "G"
     csos_col = by_inv["CSOS"]["col"] if "CSOS" in by_inv else None
+    equal_reserve = (state.get("reserve_bill") or "pq") == "equal"
     for i, u in enumerate(units):
         rr = first_data + i
         pq.cell(rr, 1, i + 1)
@@ -5009,8 +5010,12 @@ def generate_excel(state: dict) -> BytesIO:
         _link(pq.cell(rr, ordinary["pay"]), f"$C{rr}*{get_column_letter(ordinary['pay'])}$4")
         _link(pq.cell(rr, ordinary["will"]), f"$C{rr}*{get_column_letter(ordinary['will'])}$4")
         _link(pq.cell(rr, ordinary["chg"]), f"{get_column_letter(ordinary['will'])}{rr}-{get_column_letter(ordinary['pay'])}{rr}")
-        _link(pq.cell(rr, reserve_g["pay"]), f"$C{rr}*{get_column_letter(reserve_g['pay'])}$4")
-        _link(pq.cell(rr, reserve_g["will"]), f"$C{rr}*{get_column_letter(reserve_g['will'])}$4")
+        if equal_reserve:
+            _link(pq.cell(rr, reserve_g["pay"]), f"{get_column_letter(reserve_g['pay'])}$4/{n_units}")
+            _link(pq.cell(rr, reserve_g["will"]), f"{get_column_letter(reserve_g['will'])}$4/{n_units}")
+        else:
+            _link(pq.cell(rr, reserve_g["pay"]), f"$C{rr}*{get_column_letter(reserve_g['pay'])}$4")
+            _link(pq.cell(rr, reserve_g["will"]), f"$C{rr}*{get_column_letter(reserve_g['will'])}$4")
         _link(pq.cell(rr, reserve_g["chg"]), f"{get_column_letter(reserve_g['will'])}{rr}-{get_column_letter(reserve_g['pay'])}{rr}")
         for block in extra_blocks:
             if block["split"] == "equal":
@@ -9258,19 +9263,34 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             else:
                 st.caption("Body corporate note only. The Act’s minimum shows once last year’s ordinary levy is on Income. The note does not change the amount.")
         bill_now = st.session_state.get("reserve_bill") or "pq"
-        if bill_now not in ("pq", "levy"):
+        if bill_now not in ("pq", "equal", "levy"):
             bill_now = "pq"
         st.session_state.reserve_bill = st.radio(
             "How do owners pay it?",
-            ["pq", "levy"],
-            index=0 if bill_now == "pq" else 1,
-            format_func=lambda x: "Extra line on the owner invoice" if x == "pq" else "Added into the ordinary levy",
+            ["pq", "equal", "levy"],
+            index=["pq", "equal", "levy"].index(bill_now),
+            format_func=lambda x: {
+                "pq": "Extra line, split by each unit’s PQ",
+                "equal": "Same amount for every unit",
+                "levy": "Added into the ordinary levy",
+            }[x],
         )
         box_help("bill")
+        n_reserve_units = max(len(st.session_state.pq or []), 1)
+        each_month = contrib / 12.0 / n_reserve_units
         if st.session_state.reserve_bill == "levy":
             st.caption("Owners pay one levy. This amount is inside that levy. It is not a line under Levy Income. The PQ still shows the two parts.")
+        elif st.session_state.reserve_bill == "equal":
+            st.caption(
+                f"Every unit pays {money(each_month)} a month. "
+                f"{n_reserve_units} units. The PQ is not used. A bigger unit does not pay more. "
+                "This is the figure on the PQ under Reserve Fund."
+            )
         else:
-            st.caption("Owners see Levies and Reserve as two amounts. This amount is not inside the ordinary levy.")
+            st.caption(
+                f"Split by PQ, so units do not each pay {money(each_month)}. "
+                "Choose Same amount for every unit if every home must pay the same rand."
+            )
         st.session_state.special_in_ordinary = st.checkbox(
             "Pay the 10-year projects from the ordinary levy",
             value=bool(st.session_state.special_in_ordinary),
@@ -9535,7 +9555,11 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             else:
                 prev["Will pay this year"] = prev["PQ"].astype(float) * new_ordinary_m
                 prev["Levy change"] = prev["Will pay this year"] - prev["Pay now"]
-            prev["Reserve change"] = prev["PQ"].astype(float) * (reserve_new_m - reserve_old_m)
+            prev["Reserve change"] = (
+                (reserve_new_m - reserve_old_m) / n_units
+                if st.session_state.get("reserve_bill") == "equal"
+                else prev["PQ"].astype(float) * (reserve_new_m - reserve_old_m)
+            )
             csos_change = 0.0
             if "CSOS" in prev.columns:
                 csos_change = prev["CSOS"] - prev["Pay now"].map(csos_monthly_for_levy)
