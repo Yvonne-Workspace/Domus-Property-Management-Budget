@@ -53,6 +53,18 @@ def money(n: float) -> str:
     return f"R {n:,.2f}"
 
 
+def cents_text(n) -> str:
+    """100000.00 is written 100 000,00 so a later paste does not turn it into 10 000 000."""
+    try:
+        cents = int(round(abs(float(n or 0)) * 100))
+    except (TypeError, ValueError):
+        cents = 0
+    whole, frac = divmod(cents, 100)
+    body = f"{whole:,}".replace(",", " ")
+    sign = "-" if float(n or 0) < 0 else ""
+    return f"{sign}{body},{frac:02d}"
+
+
 def pct_from_amounts(actual: float, yearly: float) -> float:
     """% increase from last year’s actual to this year’s budgeted yearly."""
     a = float(actual or 0)
@@ -84,6 +96,9 @@ def cell_float(v) -> float:
             return 0.0
     except (TypeError, ValueError):
         return 0.0
+    if isinstance(v, str):
+        n = num(v)
+        return 0.0 if n is None else float(n)
     try:
         return float(v)
     except (TypeError, ValueError):
@@ -1672,11 +1687,11 @@ def num(v):
     neg = s.startswith("(") and s.endswith(")")
     if neg:
         s = s[1:-1].strip()
-    s = re.sub(r"[Rr](?=\s*\d)", "", s).replace("$", "").strip()
+    s = re.sub(r"[Rr](?=\s*\d)", "", s).replace("$", "").replace("'", "").strip()
     if s.startswith("-"):
         neg = True
         s = s[1:].strip()
-    s = s.replace(" ", "")
+    s = re.sub(r"\s+", "", s)
     if not s:
         return 0.0
     if "," in s and "." in s:
@@ -2354,7 +2369,7 @@ def items_to_df(items: list, rm: bool, recover: bool = False, income: bool = Fal
 
 
 def cell_num(v) -> float:
-    """A number from the grid. Blank, R, spaces and commas are fine."""
+    """A number from the grid. 100 000,00 is 100000. The comma is the cents, not an extra zero."""
     if v is None or isinstance(v, bool):
         return 0.0
     try:
@@ -2363,13 +2378,8 @@ def cell_num(v) -> float:
     except Exception:
         pass
     if isinstance(v, str):
-        s = v.strip().replace("R", "").replace("r", "").replace(" ", "").replace(",", "").replace("%", "")
-        if not s or s.lower() in ("nan", "none"):
-            return 0.0
-        try:
-            return float(s)
-        except ValueError:
-            return 0.0
+        n = num(v.replace("%", ""))
+        return 0.0 if n is None else float(n)
     try:
         return float(v)
     except (TypeError, ValueError):
@@ -9328,10 +9338,10 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             spent = float(old.get("actual") or 0)
             job_rows.append({
                 "Job": desc,
-                "Budgeted": allowed,
-                "Spent": spent,
-                "Over / under": spent - allowed,
-                budget_label: plan_amount(p.get("years") or [], fy_start),
+                "Budgeted": cents_text(allowed),
+                "Spent": cents_text(spent),
+                "Over / under": cents_text(spent - allowed),
+                budget_label: cents_text(plan_amount(p.get("years") or [], fy_start)),
                 "Notes": "" if re.match(r"20\d{2} is (this|the budget) year", str(old.get("note") or "")) else (old.get("note") or ""),
             })
         for key, old in special_by.items():
@@ -9348,10 +9358,10 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             nxt = float(old.get("yearly") or 0)
             job_rows.append({
                 "Job": desc,
-                "Budgeted": budgeted,
-                "Spent": spent,
-                "Over / under": spent - budgeted,
-                budget_label: nxt,
+                "Budgeted": cents_text(budgeted),
+                "Spent": cents_text(spent),
+                "Over / under": cents_text(spent - budgeted),
+                budget_label: cents_text(nxt),
                 "Notes": old.get("note") or "",
             })
         if not job_rows:
@@ -9365,10 +9375,10 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 key=f"reserve_jobs_{reserve_nonce}",
                 column_config={
                     "Job": st.column_config.TextColumn("Job", disabled=True),
-                    "Budgeted": st.column_config.NumberColumn("Budgeted", format="%.2f", help=f"What {actual_label} allowed. Not what was paid."),
-                    "Spent": st.column_config.NumberColumn("Spent", format="%.2f", help=f"What the reserve paid in {actual_label}. The closing subtracts this."),
-                    "Over / under": st.column_config.NumberColumn("Over / under", format="%.2f", disabled=True, help="Spent minus Budgeted. Above zero means it cost more than was allowed."),
-                    budget_label: st.column_config.NumberColumn(budget_label, format="%.2f", help=f"The {budget_label} budget. This is the year you are preparing."),
+                    "Budgeted": st.column_config.TextColumn("Budgeted", help=f"What {actual_label} allowed. 100 000,00 means one hundred thousand, not one million."),
+                    "Spent": st.column_config.TextColumn("Spent", help=f"What the reserve paid in {actual_label}. The closing subtracts this."),
+                    "Over / under": st.column_config.TextColumn("Over / under", disabled=True, help="Spent minus Budgeted. Above zero means it cost more than was allowed."),
+                    budget_label: st.column_config.TextColumn(budget_label, help=f"The {budget_label} budget. 100 000,00 means one hundred thousand. The comma is the cents."),
                     "Notes": st.column_config.TextColumn("Notes"),
                 },
                 disabled=["Over / under", "Job"],
@@ -9416,7 +9426,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 st.session_state["_nonce_reserve_jobs"] = reserve_nonce + 1
                 st.session_state.msg = "Reserve jobs saved. Spent comes off the closing. Budgeted does not."
                 st.rerun()
-            waiting = [j for j in job_rows if float(j["Budgeted"] or 0) > 0.5 and float(j["Spent"] or 0) < 0.5]
+            waiting = [j for j in job_rows if cell_num(j["Budgeted"]) > 0.5 and cell_num(j["Spent"]) < 0.5]
             if waiting:
                 st.caption(
                     f"{len(waiting)} jobs have a budget and no spend. "
@@ -9597,6 +9607,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         st.subheader("10-year maintenance plan")
         st.caption(
             "Type the plan, or paste it from Excel, including the year headings. "
+            "100 000,00 means one hundred thousand. 10 000,00 means ten thousand, not one million. "
+            "The comma is the cents. Paste the original plan, not a sheet this app already saved. "
             "The year on the left is the budget year, not the actual year. "
             f"For {budget_year_label(st.session_state)}, the spend year is {actual_year_label(st.session_state)}. "
             "A July to June complex shows 2025/2026 and 2026/2027. A January to December complex shows 2026 and 2027. "
@@ -9656,16 +9668,20 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 "Project": p.get("desc") or "",
                 "First cycle": p.get("first_cycle") or "",
                 "Frequency": p.get("freq") or "",
-                "Current estimate": float(p.get("estimate") or 0),
+                "Current estimate": cents_text(p.get("estimate") or 0),
             }
             years = p.get("years") or [0] * PLAN_SLOTS
             for i, cal in enumerate(col_years):
-                rec[ylabels[i]] = plan_amount(years, cal)
+                rec[ylabels[i]] = cents_text(plan_amount(years, cal))
             rec["Note"] = p.get("note") or ""
             ymp_rows.append(rec)
         if not ymp_rows:
-            ymp_rows = [{"Project": "", "First cycle": "", "Frequency": "", "Current estimate": 0.0, "Note": "", **{y: 0.0 for y in ylabels}}]
+            ymp_rows = [{"Project": "", "First cycle": "", "Frequency": "", "Current estimate": "0,00", "Note": "", **{y: "0,00" for y in ylabels}}]
         nonce = int(st.session_state.get("ymp_nonce") or 0)
+        year_cols = {
+            y: st.column_config.TextColumn(y, help="100 000,00 means one hundred thousand. The comma is the cents. Do not drop it.")
+            for y in ylabels
+        }
         ed = st.data_editor(
             pd.DataFrame(ymp_rows),
             num_rows="dynamic",
@@ -9674,7 +9690,9 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             key=f"ymp_grid_{nonce}",
             column_config={
                 "Project": st.column_config.TextColumn("Project", width="large", help="The full name. Click the cell if it looks cut off."),
+                "Current estimate": st.column_config.TextColumn("Current estimate", help="100 000,00 means one hundred thousand."),
                 "Note": st.column_config.TextColumn("Note", width="large", help="The words that sat to the right of the years, such as a prediction note."),
+                **year_cols,
             },
         )
         st.caption("Scroll to the right for the later years. Click a project name to see the full words. The note from the right of the plan is in the Note column.")
@@ -9690,14 +9708,14 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 for i, cal in enumerate(col_years):
                     idx = cal - PLAN_BASE
                     if 0 <= idx < PLAN_SLOTS:
-                        years[idx] = cell_float(r.get(ylabels[i])) or 0.0
+                        years[idx] = cell_num(r.get(ylabels[i]))
                 if not desc and not any(abs(y) > 0.5 for y in years):
                     continue
                 kept.append({
                     "desc": desc,
                     "first_cycle": clean_note(r.get("First cycle")),
                     "freq": clean_note(r.get("Frequency")),
-                    "estimate": cell_float(r.get("Current estimate")),
+                    "estimate": cell_num(r.get("Current estimate")),
                     "years": years,
                     "note": clean_note(r.get("Note")),
                 })
