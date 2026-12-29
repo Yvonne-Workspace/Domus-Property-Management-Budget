@@ -8460,20 +8460,11 @@ def main():
         with st.expander("How it works", expanded=False):
             st.markdown("""**Save a section after you change it.** Nothing is kept until Save. Opening this note does not change a figure.
 
-### Left side, top to bottom
-1. **Keep your work.** Download the Excel, then Restore it here. The file comes back as it was saved. Lines are not added or removed. A breakdown stays under its main line and is not added again.
-2. **Complex name.**
-3. **Complex logo**, if there is one. It sits on the left of the Excel. Domus stays on the right. Restore does not keep the picture, so upload it again.
-4. **Financial year**, for example 01-03-2026 / 28-02-2027.
-5. **Annual financial statement**, for the line names.
-6. **WeConnectU Actual vs Budget**, for last year's rands. Click Load Excel.
-7. **PQs and ratios.** Levies use the Ratio column. The reserve uses the PQ column. Both should add to 1. If the file has only one column, both use it, and the message says so. If every unit pays the same, type the number of units.
-8. **Current ordinary levy** for all units, one month. Not last year's levy divided by 12. If the Actual column is only part of a year, set the months. 12 means a full year.
-9. **Reserve actual vs budget**, only if this complex has that file.
-10. **Reserve bank opening balance**, the first day of the actual year. Not today's balance.
-11. **Collected in the actual year**, what owners paid into the reserve.
-12. **How owners pay the reserve.** An extra line split by each unit's PQ, or the same amount for every unit. It is never inside the ordinary levy.
-13. **10-year plan.** Upload or paste it here. Check the grid on the 10-year plan tab, then Save.
+### Left side — open one menu
+1. **Keep your work.** Download the Excel, then Restore it here. The file comes back as it was saved. Lines are not added or removed. A breakdown stays under its main line and is not added again. Erase everything is in this menu. Download first.
+2. **Complex Info.** The name, the logo and the financial year. The logo sits on the left of the Excel. Domus stays on the right. Restore does not keep the picture, so upload it again.
+3. **Info Upload.** Every PDF and Excel: the financial statement, WeConnectU Actual vs Budget, the PQ file, the reserve file, and the 10-year plan. If every unit pays the same, type the number of units here instead of a PQ file.
+4. **Financial.** The current ordinary levy for one month, the months in the Actual column, the reserve opening balance, what was collected, and how owners pay the reserve.
 
 ### Budget Explanation
 Ordinary levy only. The percentage is (this year minus last year) divided by last year. The rand sets the %. The % does not set the rand.
@@ -8495,291 +8486,292 @@ The reserve contribution, the interest and the jobs stay on the Reserve fund tab
 On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns. Then Build Excel file.
 """)
 
-        st.header("Keep your work")
-        st.caption("Download Excel, then Restore it here. The file comes back as it was saved. Lines are not added or removed. A breakdown stays a breakdown and is not added into the main line again. Upload the logo again after a restore.")
-        rest = st.file_uploader("Restore this app’s Excel", type=["xlsx", "xlsm"], key="restore_xlsx")
-        if rest and st.button("Restore my budget"):
-            try:
-                data = restore_from_app_excel(rest)
-                st.session_state.sections = data["sections"]
-                if data.get("complex_name"):
-                    st.session_state.complex_name = data["complex_name"]
-                if data.get("fin_year"):
-                    st.session_state.fin_year = data["fin_year"]
-                if data.get("pq"):
-                    st.session_state.pq = data["pq"]
-                if data.get("ymp"):
-                    st.session_state.ymp = data["ymp"]
-                st.session_state.plan_base = data.get("plan_base")
-                if st.session_state.plan_base != PLAN_BASE:
-                    st.session_state.plan_base = None
-                straighten_plan(st.session_state)
-                for k in (
-                    "has_master_hoa", "insurance_mode", "insurance_bill_yearly", "auto_csos",
-                    "reserve_mode", "reserve_pct", "reserve_amount", "reserve_balance", "reserve_paid_over_actual", "reserve_paid_over_budget", "reserve_bill", "scheme_type", "special_in_ordinary",
-                    "current_monthly_levy", "actual_months", "tax_auto",
-                    "levy_approve_mode", "levy_approved_pct", "levy_approved_amount",
-                    "deck_copy", "facilities", "muni_paid_by_reserve",
-                    "show_pct", "show_levy_pct", "show_gl_col", "show_monthly", "show_notes",
-                ):
-                    if k in data and data[k] is not None:
-                        st.session_state[k] = data[k]
-                apply_levy_lines(st.session_state)
-                n_lines = sum(len(v) for v in st.session_state.sections.values())
-                st.session_state.msg = f"Budget restored ({n_lines} lines). Nothing was started over."
+        with st.expander("1. Keep your work", expanded=False):
+            st.caption("Download Excel, then Restore it here. The file comes back as it was saved. Lines are not added or removed. A breakdown stays a breakdown and is not added into the main line again. Upload the logo again after a restore.")
+            rest = st.file_uploader("Restore this app’s Excel", type=["xlsx", "xlsm"], key="restore_xlsx")
+            if rest and st.button("Restore my budget"):
+                try:
+                    data = restore_from_app_excel(rest)
+                    st.session_state.sections = data["sections"]
+                    if data.get("complex_name"):
+                        st.session_state.complex_name = data["complex_name"]
+                    if data.get("fin_year"):
+                        st.session_state.fin_year = data["fin_year"]
+                    if data.get("pq"):
+                        st.session_state.pq = data["pq"]
+                    if data.get("ymp"):
+                        st.session_state.ymp = data["ymp"]
+                    st.session_state.plan_base = data.get("plan_base")
+                    if st.session_state.plan_base != PLAN_BASE:
+                        st.session_state.plan_base = None
+                    straighten_plan(st.session_state)
+                    for k in (
+                        "has_master_hoa", "insurance_mode", "insurance_bill_yearly", "auto_csos",
+                        "reserve_mode", "reserve_pct", "reserve_amount", "reserve_balance", "reserve_paid_over_actual", "reserve_paid_over_budget", "reserve_bill", "scheme_type", "special_in_ordinary",
+                        "current_monthly_levy", "actual_months", "tax_auto",
+                        "levy_approve_mode", "levy_approved_pct", "levy_approved_amount",
+                        "deck_copy", "facilities", "muni_paid_by_reserve",
+                        "show_pct", "show_levy_pct", "show_gl_col", "show_monthly", "show_notes",
+                    ):
+                        if k in data and data[k] is not None:
+                            st.session_state[k] = data[k]
+                    apply_levy_lines(st.session_state)
+                    n_lines = sum(len(v) for v in st.session_state.sections.values())
+                    st.session_state.msg = f"Budget restored ({n_lines} lines). Nothing was started over."
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not restore: {e}")
+
+
+
+            st.divider()
+            st.caption("This wipes the screen. Download Excel first if you still need the numbers.")
+            if st.button("Erase everything"):
+                for k in list(st.session_state.keys()):
+                    del st.session_state[k]
                 st.rerun()
-            except Exception as e:
-                st.error(f"Could not restore: {e}")
+        with st.expander("2. Complex Info", expanded=False):
+            st.session_state.complex_name = st.text_input("Complex name", st.session_state.complex_name)
+            box_help("name")
+            logo_file = st.file_uploader(
+                "Complex logo, if you have one",
+                type=["png", "jpg", "jpeg"],
+                key="complex_logo_file",
+            )
+            if logo_file is not None:
+                st.session_state.complex_logo_bytes = logo_file.getvalue()
+                st.session_state.complex_logo_name = logo_file.name
+            if st.session_state.get("complex_logo_bytes"):
+                st.caption("On the Excel the logo sits on the left. Domus stays on the right.")
+                if st.button("Remove logo"):
+                    st.session_state.complex_logo_bytes = None
+                    st.session_state.complex_logo_name = ""
+                    st.rerun()
+            st.session_state.fin_year = st.text_input("Financial year", st.session_state.fin_year)
+            box_help("year")
 
-
-        st.header("Complex")
-        st.session_state.complex_name = st.text_input("Complex name", st.session_state.complex_name)
-        box_help("name")
-        logo_file = st.file_uploader(
-            "Complex logo, if you have one",
-            type=["png", "jpg", "jpeg"],
-            key="complex_logo_file",
-        )
-        if logo_file is not None:
-            st.session_state.complex_logo_bytes = logo_file.getvalue()
-            st.session_state.complex_logo_name = logo_file.name
-        if st.session_state.get("complex_logo_bytes"):
-            st.caption("On the Excel the logo sits on the left. Domus stays on the right.")
-            if st.button("Remove logo"):
-                st.session_state.complex_logo_bytes = None
-                st.session_state.complex_logo_name = ""
-                st.rerun()
-        st.session_state.fin_year = st.text_input("Financial year", st.session_state.fin_year)
-        box_help("year")
-
-        st.header("Load last year")
-        st.caption(
-            "1. Financial statement PDF — line names. "
-            "2. WeConnectU Excel — last year’s rands. "
-            "3. PQ Excel — each unit’s share."
-        )
-        pdf_up = st.file_uploader("Annual financial statement (PDF)", type=["pdf"], key="afs_pdf")
-        if pdf_up and st.button("Load financial statement", type="primary"):
-            try:
-                rows, name = extract_afs_pdf(pdf_up)
-                if not rows:
-                    st.error(
-                        "This PDF has no selectable text (it is a scan / picture). "
-                        "Wait for the app to reboot with OCR, or load the WeConnectU Excel — that has the same lines. "
-                        "Ask the auditor for a PDF you can highlight text in if OCR still fails."
-                    )
-                else:
-                    secs = sections_from_afs(rows)
-                    st.session_state.afs_sections = secs
-                    if name and not st.session_state.complex_name:
-                        st.session_state.complex_name = name
-                    if st.session_state.get("wcu_rows"):
-                        secs, added = match_into(st.session_state.wcu_rows, secs)
-                        st.session_state.msg = (
-                            f"FS lines loaded ({len(rows)}). WeConnectU rands applied. Extra lines: {added}."
+        with st.expander("3. Info Upload", expanded=False):
+            st.caption(
+                "1. Financial statement PDF — line names. "
+                "2. WeConnectU Excel — last year’s rands. "
+                "3. PQ Excel — each unit’s share."
+            )
+            pdf_up = st.file_uploader("Annual financial statement (PDF)", type=["pdf"], key="afs_pdf")
+            if pdf_up and st.button("Load financial statement", type="primary"):
+                try:
+                    rows, name = extract_afs_pdf(pdf_up)
+                    if not rows:
+                        st.error(
+                            "This PDF has no selectable text (it is a scan / picture). "
+                            "Wait for the app to reboot with OCR, or load the WeConnectU Excel — that has the same lines. "
+                            "Ask the auditor for a PDF you can highlight text in if OCR still fails."
                         )
                     else:
+                        secs = sections_from_afs(rows)
+                        st.session_state.afs_sections = secs
+                        if name and not st.session_state.complex_name:
+                            st.session_state.complex_name = name
+                        if st.session_state.get("wcu_rows"):
+                            secs, added = match_into(st.session_state.wcu_rows, secs)
+                            st.session_state.msg = (
+                                f"FS lines loaded ({len(rows)}). WeConnectU rands applied. Extra lines: {added}."
+                            )
+                        else:
+                            st.session_state.sections = secs
+                            st.session_state.msg = (
+                                f"Loaded {len(rows)} lines from the financial statements. "
+                                "Now load WeConnectU Excel to fill last year’s rands."
+                            )
+                        if st.session_state.get("wcu_rows"):
+                            st.session_state.sections = secs
+                        apply_levy_lines(st.session_state)
+                        st.rerun()
+                except Exception as e:
+                    st.error(f"Could not read PDF: {e}")
+
+            up = st.file_uploader("WeConnectU Actual vs Budget (Excel)", type=["xlsx", "xls", "xlsm"])
+            if up and st.button("Load Excel"):
+                try:
+                    rows = extract_wcu(up)
+                    if not rows:
+                        st.error("No lines found. Export Options → Budget and Actuals.")
+                    else:
+                        st.session_state.wcu_rows = rows
+                        base = st.session_state.get("afs_sections") or default_sections()
+                        secs, added = match_into(rows, base)
                         st.session_state.sections = secs
+                        source = "financial statement lines" if st.session_state.get("afs_sections") else "standard template"
                         st.session_state.msg = (
-                            f"Loaded {len(rows)} lines from the financial statements. "
-                            "Now load WeConnectU Excel to fill last year’s rands."
+                            f"Loaded {len(rows)} WeConnectU lines onto the {source}. Extra lines: {added}. "
+                            "10-year project Actual is what was spent. It lands on the Reserve fund tab. The budget year still comes from the 10-year plan."
                         )
-                    if st.session_state.get("wcu_rows"):
-                        st.session_state.sections = secs
-                    apply_levy_lines(st.session_state)
-                    st.rerun()
-            except Exception as e:
-                st.error(f"Could not read PDF: {e}")
+                        apply_levy_lines(st.session_state)
+                        st.rerun()
+                except Exception as e:
+                    st.error(f"Could not read file: {e}")
 
-        up = st.file_uploader("WeConnectU Actual vs Budget (Excel)", type=["xlsx", "xls", "xlsm"])
-        if up and st.button("Load Excel"):
-            try:
-                rows = extract_wcu(up)
-                if not rows:
-                    st.error("No lines found. Export Options → Budget and Actuals.")
+            pq_up = st.file_uploader(
+                "PQ / unit ratios (Excel or CSV)",
+                type=["csv", "xlsx", "xls", "xlsm"],
+                key="pq_sidebar",
+            )
+            st.caption("WeConnectU’s unit file. Levies use the Ratio column. The reserve fund uses the PQ column. If a column is empty, both use the one that has numbers. If every unit pays the same, type the number of units.")
+            if pq_up and st.button("Load PQs"):
+                try:
+                    records, msg = parse_pq_upload(pq_up)
+                    st.session_state.pq = records
+                    st.session_state.msg = msg
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not read PQ file: {e}")
+            st.caption("No file? An HOA where every unit pays the same does not need PQs. Type the number of units, or paste the names.")
+            st.number_input(
+                "Units, if they all pay the same",
+                min_value=0,
+                step=1,
+                key="equal_unit_count",
+            )
+            st.text_area(
+                "Unit names, one per line (optional)",
+                key="equal_unit_names",
+                height=68,
+                placeholder="Leave blank for Unit 1, Unit 2, ...",
+            )
+            if st.button("All units pay the same"):
+                names = [ln.strip() for ln in str(st.session_state.get("equal_unit_names") or "").splitlines() if ln.strip()]
+                records = equal_pq_records(int(st.session_state.get("equal_unit_count") or 0), names)
+                if not records:
+                    st.error("Type how many units, or paste one name per line.")
                 else:
-                    st.session_state.wcu_rows = rows
-                    base = st.session_state.get("afs_sections") or default_sections()
-                    secs, added = match_into(rows, base)
-                    st.session_state.sections = secs
-                    source = "financial statement lines" if st.session_state.get("afs_sections") else "standard template"
-                    st.session_state.msg = (
-                        f"Loaded {len(rows)} WeConnectU lines onto the {source}. Extra lines: {added}. "
-                        "10-year project Actual is what was spent. It lands on the Reserve fund tab. The budget year still comes from the 10-year plan."
-                    )
-                    apply_levy_lines(st.session_state)
+                    st.session_state.pq = records
+                    st.session_state.msg = f"{len(records)} units. Each pays the same. Ratios add to 1."
                     st.rerun()
-            except Exception as e:
-                st.error(f"Could not read file: {e}")
-
-        pq_up = st.file_uploader(
-            "PQ / unit ratios (Excel or CSV)",
-            type=["csv", "xlsx", "xls", "xlsm"],
-            key="pq_sidebar",
-        )
-        st.caption("WeConnectU’s unit file. Levies use the Ratio column. The reserve fund uses the PQ column. If a column is empty, both use the one that has numbers. If every unit pays the same, type the number of units.")
-        if pq_up and st.button("Load PQs"):
-            try:
-                records, msg = parse_pq_upload(pq_up)
-                st.session_state.pq = records
-                st.session_state.msg = msg
-                st.rerun()
-            except Exception as e:
-                st.error(f"Could not read PQ file: {e}")
-        st.caption("No file? An HOA where every unit pays the same does not need PQs. Type the number of units, or paste the names.")
-        st.number_input(
-            "Units, if they all pay the same",
-            min_value=0,
-            step=1,
-            key="equal_unit_count",
-        )
-        st.text_area(
-            "Unit names, one per line (optional)",
-            key="equal_unit_names",
-            height=68,
-            placeholder="Leave blank for Unit 1, Unit 2, ...",
-        )
-        if st.button("All units pay the same"):
-            names = [ln.strip() for ln in str(st.session_state.get("equal_unit_names") or "").splitlines() if ln.strip()]
-            records = equal_pq_records(int(st.session_state.get("equal_unit_count") or 0), names)
-            if not records:
-                st.error("Type how many units, or paste one name per line.")
-            else:
-                st.session_state.pq = records
-                st.session_state.msg = f"{len(records)} units. Each pays the same. Ratios add to 1."
-                st.rerun()
 
 
-        st.header("What owners pay now")
-        st.session_state.current_monthly_levy = st.number_input(
-            "Current ordinary levy — all units, one month",
-            value=float(st.session_state.current_monthly_levy),
-            min_value=0.0,
-            step=100.0,
-            help="What the whole complex pays now, for one month, ordinary levy only. This fills Pay now on the PQ. It is not last year's received levy.",
-        )
-        box_help("levy_now")
-        st.session_state.actual_months = st.number_input(
-            "Months covered by the Actual column",
-            min_value=1,
-            max_value=12,
-            value=int(st.session_state.actual_months),
-            help="12 means a full year. If the Actual column is only part of a year, put the months. The screen stretches it. Do not stretch unless you mean to.",
-        )
-        box_help("months")
+            st.caption("Upload this only if the complex has a reserve actual-vs-budget file. Expenditure is not changed.")
+            st.markdown("**Reserve actual vs budget**")
+            st.caption(
+                "Upload the WeConnectU Actual vs Budget file when it has the reserve or 10-year section. "
+                "This fills Budgeted and Spent on the Reserve fund tab. Expenditure is not changed."
+            )
+            reserve_wcu = st.file_uploader(
+                "Reserve actual vs budget (Excel)",
+                type=["xlsx", "xls", "xlsm"],
+                key="reserve_actual_xlsx",
+            )
+            if reserve_wcu is not None and st.button("Load into reserve jobs", key="load_reserve_actuals"):
+                try:
+                    rows = extract_wcu(reserve_wcu)
+                    n_res = apply_reserve_actuals(st.session_state, rows)
+                    st.session_state["_nonce_reserve_jobs"] = int(st.session_state.get("_nonce_reserve_jobs") or 0) + 1
+                    if n_res:
+                        st.session_state.msg = (
+                            f"Loaded {n_res} reserve jobs. Budgeted and Spent are on this tab. Expenditure was not changed."
+                        )
+                    else:
+                        st.session_state.msg = (
+                            "No reserve or 10-year lines were found in that file. "
+                            "The job names need to match the plan, or the file needs a 10-year heading."
+                        )
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Could not read that file: {e}")
 
-        st.header("Reserve fund")
-        st.caption("Upload this only if the complex has a reserve actual-vs-budget file. Expenditure is not changed.")
-        st.markdown("**Reserve actual vs budget**")
-        st.caption(
-            "Upload the WeConnectU Actual vs Budget file when it has the reserve or 10-year section. "
-            "This fills Budgeted and Spent on the Reserve fund tab. Expenditure is not changed."
-        )
-        reserve_wcu = st.file_uploader(
-            "Reserve actual vs budget (Excel)",
-            type=["xlsx", "xls", "xlsm"],
-            key="reserve_actual_xlsx",
-        )
-        if reserve_wcu is not None and st.button("Load into reserve jobs", key="load_reserve_actuals"):
-            try:
-                rows = extract_wcu(reserve_wcu)
-                n_res = apply_reserve_actuals(st.session_state, rows)
-                st.session_state["_nonce_reserve_jobs"] = int(st.session_state.get("_nonce_reserve_jobs") or 0) + 1
-                if n_res:
-                    st.session_state.msg = (
-                        f"Loaded {n_res} reserve jobs. Budgeted and Spent are on this tab. Expenditure was not changed."
+
+            st.markdown("**10-year maintenance plan**")
+            ymp_up = st.file_uploader("Upload 10-year plan Excel (or last year’s budget workbook)", type=["xlsx", "xls"], key="ymp_xlsx")
+            if ymp_up and st.button("Load 10-year plan"):
+                try:
+                    xl = pd.ExcelFile(ymp_up)
+                    named = [n for n in xl.sheet_names if re.search(r"ymp|10\s*year|ten\s*year|maintenance", n, re.I)]
+                    parsed = []
+                    for sheet in (named or xl.sheet_names):
+                        trial = parse_ymp_sheet(pd.read_excel(xl, sheet_name=sheet, header=None), plan_start_year(st.session_state))
+                        if len(trial) > len(parsed):
+                            parsed = trial
+                    if parsed:
+                        st.session_state.ymp = [p for p in parsed if (p.get("desc") or "").strip()]
+                        n = replace_plan(st.session_state, st.session_state.ymp)
+                        st.session_state["ymp_nonce"] = int(st.session_state.get("ymp_nonce") or 0) + 1
+                        st.success(f"Replaced the old plan. {len(st.session_state.ymp)} projects. Anything that was not in this file has been removed.")
+                        st.rerun()
+                    else:
+                        st.error("Could not find the year headings 2025, 2026, 2027 on that sheet.")
+                except Exception as e:
+                    st.error(f"Could not read 10-year plan: {e}")
+            paste = st.text_area("Paste the new plan here. This replaces the old plan.", height=160, key="ymp_paste")
+            if st.button("Paste into plan") and paste.strip():
+                if not re.search(r"20[2-4]\d", paste):
+                    st.error(
+                        "That paste has no year headings, so the columns cannot be read. "
+                        "In Excel, start the copy on the row that says 2025  2026  2027, and copy down to the last project. "
+                        "Do not copy only the bottom of the sheet. Do not copy the total row."
                     )
                 else:
-                    st.session_state.msg = (
-                        "No reserve or 10-year lines were found in that file. "
-                        "The job names need to match the plan, or the file needs a 10-year heading."
-                    )
-                st.rerun()
-            except Exception as e:
-                st.error(f"Could not read that file: {e}")
+                    parsed = parse_ymp_paste(paste, plan_start_year(st.session_state))
+                    good = [p for p in parsed if (p.get("desc") or "").strip()]
+                    if good:
+                        n = replace_plan(st.session_state, good)
+                        st.session_state["ymp_nonce"] = int(st.session_state.get("ymp_nonce") or 0) + 1
+                        st.success(f"Replaced the old plan with {len(good)} projects. The old projects are gone.")
+                        st.rerun()
+                    else:
+                        st.error(
+                            "The year headings were there, but no project amounts were found. "
+                            "Copy from the 2025  2026  2027 row down to the last project, and keep the empty cells."
+                        )
 
-        st.session_state.reserve_balance = st.number_input(
-            "Reserve fund bank opening balance (start of the actual year)",
-            value=float(st.session_state.get("reserve_balance") or 0),
-            min_value=0.0,
-            step=1000.0,
-            help="The reserve bank balance on the first day of the year in the Actual column. Not the year-end closing, and not the balance today. Example: Actual is 2025/2026, so type the balance on the first day of 2025/2026. Interest earned during that year is the next block. Do not put it in this box.",
-        )
-        box_help("balance")
-        reserve_line = next((r for r in (st.session_state.sections.get("levy") or []) if family(r.get("desc") or "") == "reserve"), None)
-        if reserve_line is not None:
-            reserve_line["actual"] = st.number_input(
-                "Collected in the actual year",
-                value=float(reserve_line.get("actual") or 0),
+        with st.expander("4. Financial", expanded=False):
+            st.session_state.current_monthly_levy = st.number_input(
+                "Current ordinary levy — all units, one month",
+                value=float(st.session_state.current_monthly_levy),
+                min_value=0.0,
+                step=100.0,
+                help="What the whole complex pays now, for one month, ordinary levy only. This fills Pay now on the PQ. It is not last year's received levy.",
+            )
+            box_help("levy_now")
+            st.session_state.actual_months = st.number_input(
+                "Months covered by the Actual column",
+                min_value=1,
+                max_value=12,
+                value=int(st.session_state.actual_months),
+                help="12 means a full year. If the Actual column is only part of a year, put the months. The screen stretches it. Do not stretch unless you mean to.",
+            )
+            box_help("months")
+
+            st.session_state.reserve_balance = st.number_input(
+                "Reserve fund bank opening balance (start of the actual year)",
+                value=float(st.session_state.get("reserve_balance") or 0),
                 min_value=0.0,
                 step=1000.0,
-                help="What owners paid into the reserve last year. Not the bank balance.",
+                help="The reserve bank balance on the first day of the year in the Actual column. Not the year-end closing, and not the balance today. Example: Actual is 2025/2026, so type the balance on the first day of 2025/2026. Interest earned during that year is the next block. Do not put it in this box.",
             )
-
-        bill_now = st.session_state.get("reserve_bill") or "pq"
-        if bill_now not in ("pq", "equal"):
-            bill_now = "pq"
-        st.session_state.reserve_bill = st.radio(
-            "How do owners pay the reserve?",
-            ["pq", "equal"],
-            index=["pq", "equal"].index(bill_now),
-            format_func=lambda x: {
-                "pq": "Extra line, split by each unit's PQ",
-                "equal": "Same amount for every unit",
-            }[x],
-        )
-        box_help("bill")
-        st.caption("The reserve is never inside the ordinary levy.")
-
-        st.header("10-year maintenance plan")
-        ymp_up = st.file_uploader("Upload 10-year plan Excel (or last year’s budget workbook)", type=["xlsx", "xls"], key="ymp_xlsx")
-        if ymp_up and st.button("Load 10-year plan"):
-            try:
-                xl = pd.ExcelFile(ymp_up)
-                named = [n for n in xl.sheet_names if re.search(r"ymp|10\s*year|ten\s*year|maintenance", n, re.I)]
-                parsed = []
-                for sheet in (named or xl.sheet_names):
-                    trial = parse_ymp_sheet(pd.read_excel(xl, sheet_name=sheet, header=None), plan_start_year(st.session_state))
-                    if len(trial) > len(parsed):
-                        parsed = trial
-                if parsed:
-                    st.session_state.ymp = [p for p in parsed if (p.get("desc") or "").strip()]
-                    n = replace_plan(st.session_state, st.session_state.ymp)
-                    st.session_state["ymp_nonce"] = int(st.session_state.get("ymp_nonce") or 0) + 1
-                    st.success(f"Replaced the old plan. {len(st.session_state.ymp)} projects. Anything that was not in this file has been removed.")
-                    st.rerun()
-                else:
-                    st.error("Could not find the year headings 2025, 2026, 2027 on that sheet.")
-            except Exception as e:
-                st.error(f"Could not read 10-year plan: {e}")
-        paste = st.text_area("Paste the new plan here. This replaces the old plan.", height=160, key="ymp_paste")
-        if st.button("Paste into plan") and paste.strip():
-            if not re.search(r"20[2-4]\d", paste):
-                st.error(
-                    "That paste has no year headings, so the columns cannot be read. "
-                    "In Excel, start the copy on the row that says 2025  2026  2027, and copy down to the last project. "
-                    "Do not copy only the bottom of the sheet. Do not copy the total row."
+            box_help("balance")
+            reserve_line = next((r for r in (st.session_state.sections.get("levy") or []) if family(r.get("desc") or "") == "reserve"), None)
+            if reserve_line is not None:
+                reserve_line["actual"] = st.number_input(
+                    "Collected in the actual year",
+                    value=float(reserve_line.get("actual") or 0),
+                    min_value=0.0,
+                    step=1000.0,
+                    help="What owners paid into the reserve last year. Not the bank balance.",
                 )
-            else:
-                parsed = parse_ymp_paste(paste, plan_start_year(st.session_state))
-                good = [p for p in parsed if (p.get("desc") or "").strip()]
-                if good:
-                    n = replace_plan(st.session_state, good)
-                    st.session_state["ymp_nonce"] = int(st.session_state.get("ymp_nonce") or 0) + 1
-                    st.success(f"Replaced the old plan with {len(good)} projects. The old projects are gone.")
-                    st.rerun()
-                else:
-                    st.error(
-                        "The year headings were there, but no project amounts were found. "
-                        "Copy from the 2025  2026  2027 row down to the last project, and keep the empty cells."
-                    )
 
-        st.divider()
-        st.caption("This wipes the screen. Download Excel first if you still need the numbers.")
-        if st.button("Erase everything"):
-            for k in list(st.session_state.keys()):
-                del st.session_state[k]
-            st.rerun()
+            bill_now = st.session_state.get("reserve_bill") or "pq"
+            if bill_now not in ("pq", "equal"):
+                bill_now = "pq"
+            st.session_state.reserve_bill = st.radio(
+                "How do owners pay the reserve?",
+                ["pq", "equal"],
+                index=["pq", "equal"].index(bill_now),
+                format_func=lambda x: {
+                    "pq": "Extra line, split by each unit's PQ",
+                    "equal": "Same amount for every unit",
+                }[x],
+            )
+            box_help("bill")
+            st.caption("The reserve is never inside the ordinary levy.")
+
 
     if st.session_state.msg:
         st.success(st.session_state.msg)
