@@ -326,14 +326,9 @@ def default_sections() -> dict:
         ],
         "municipal": [
             row("Electricity"),
-            {**row("Less: Electricity recovered from owners"), "is_recovery": True},
             row("Water"),
-            {**row("Less: Water recovered from owners"), "is_recovery": True},
             row("Sewerage"),
-            {**row("Less: Sewerage recovered from owners"), "is_recovery": True},
             row("Refuse Removal"),
-            {**row("Less: Refuse recovered from owners"), "is_recovery": True},
-            {**row("Less: Sewer plant electricity recovered"), "is_recovery": True},
             row("Rates / Property Tax"),
         ],
         "expenditure": [
@@ -868,9 +863,88 @@ def municipal_bucket(desc: str) -> str:
     return "Other municipal"
 
 
+def _utility_buckets(desc: str, claim: str = "") -> set:
+    """Which city-bill lines this recovery belongs to. One line can cover more than one."""
+    text = f"{desc or ''} {claim or ''}".lower()
+    found = set()
+    if "plant" in text and ("electric" in text or "sewer" in text):
+        found.add("Sewer plant electricity")
+    if "electric" in text:
+        found.add("Electricity")
+    if "water" in text:
+        found.add("Water")
+    if "sewer" in text or "effluent" in text:
+        found.add("Sewerage")
+    if "refuse" in text or "waste" in text or "rubbish" in text:
+        found.add("Refuse")
+    if "rates" in text or "property tax" in text:
+        found.add("Rates")
+    return found
+
+
+def _line_has_money(r: dict) -> bool:
+    return abs(float(r.get("actual") or 0)) > 0.5 or abs(float(r.get("yearly") or 0)) > 0.5
+
+
+def settle_municipal_recoveries(state: dict) -> None:
+    """Recovered electricity, water, sewerage and refuse live under Recovery income, not on Municipal."""
+    sections = state.setdefault("sections", {})
+    muni = list(sections.get("municipal") or [])
+    recs = list(sections.get("recoveries_other") or [])
+    covered = set()
+    for r in recs:
+        if not _line_has_money(r):
+            continue
+        covered |= _utility_buckets(r.get("desc") or "", r.get("claim_against") or "")
+    kept = []
+    changed = False
+    for r in muni:
+        desc = r.get("desc") or ""
+        if not is_muni_recovery(desc, r.get("is_recovery")):
+            kept.append(r)
+            continue
+        changed = True
+        if not _line_has_money(r):
+            continue
+        buckets = _utility_buckets(desc, r.get("claim_against") or "")
+        if buckets and buckets <= covered:
+            continue
+        moved = dict(r)
+        moved["is_recovery"] = False
+        if not (moved.get("claim_against") or "").strip():
+            want = next(iter(buckets), "")
+            gross = next(
+                (
+                    g.get("desc")
+                    for g in muni
+                    if not is_muni_recovery(g.get("desc") or "", g.get("is_recovery"))
+                    and want
+                    and want in _utility_buckets(g.get("desc") or "")
+                ),
+                "",
+            )
+            if gross:
+                moved["claim_against"] = gross
+        same = next((x for x in recs if norm(x.get("desc") or "") == norm(desc)), None)
+        if same is None:
+            recs.append(moved)
+        elif not _line_has_money(same):
+            same["actual"] = moved.get("actual") or 0
+            same["yearly"] = moved.get("yearly") or 0
+            same["pct"] = moved.get("pct") or 0
+            if not (same.get("claim_against") or "").strip():
+                same["claim_against"] = moved.get("claim_against") or ""
+        covered |= buckets
+    if changed:
+        sections["municipal"] = kept
+        sections["recoveries_other"] = recs
+        state["_nonce_municipal"] = int(state.get("_nonce_municipal") or 0) + 1
+        state["_nonce_recoveries_other"] = int(state.get("_nonce_recoveries_other") or 0) + 1
+
+
 def municipal_gaps(state: dict, field: str = "yearly") -> list:
     """Per-service gross vs recovered. Positive gap = under-recovery (levy pays the shortfall)."""
-    buckets: dict[str, dict] = {}
+    book: dict[str, dict] = {}
     for r in state["sections"].get("municipal") or []:
         desc = r.get("desc") or ""
         y = abs(float(r.get(field) or 0))
@@ -878,15 +952,33 @@ def municipal_gaps(state: dict, field: str = "yearly") -> list:
         if y < 0.5 and other < 0.5:
             continue
         name = municipal_bucket(desc)
-        slot = buckets.setdefault(name, {"name": name, "gross": 0.0, "rec": 0.0, "gross_descs": [], "rec_descs": []})
+        slot = book.setdefault(name, {"name": name, "gross": 0.0, "rec": 0.0, "gross_descs": [], "rec_descs": []})
         if is_muni_recovery(desc, r.get("is_recovery")):
             slot["rec"] += y
             slot["rec_descs"].append(desc)
         else:
             slot["gross"] += y
             slot["gross_descs"].append(desc)
+    for source in ("recoveries_other", "fixed"):
+        for r in state["sections"].get(source) or []:
+            desc = r.get("desc") or ""
+            if source == "fixed" and "insur" in desc.lower():
+                continue
+            found = _utility_buckets(desc, r.get("claim_against") or "")
+            if source == "fixed":
+                found = _utility_buckets(r.get("claim_against") or "")
+            if not found:
+                continue
+            y = abs(float(r.get(field) or 0))
+            if y < 0.5:
+                continue
+            share = y / len(found)
+            for name in found:
+                slot = book.setdefault(name, {"name": name, "gross": 0.0, "rec": 0.0, "gross_descs": [], "rec_descs": []})
+                slot["rec"] += share
+                slot["rec_descs"].append(desc)
     out = []
-    for name, slot in buckets.items():
+    for name, slot in book.items():
         gap = slot["gross"] - slot["rec"]
         slot["gap"] = gap
         out.append(slot)
@@ -1366,6 +1458,7 @@ def reserve_contribution(state: dict) -> float:
 
 
 def apply_levy_lines(state: dict) -> None:
+    settle_municipal_recoveries(state)
     ord_amt = ordinary_total(state)
     levy = state["sections"].setdefault("levy", [])
     if not any(family(r.get("desc") or "") == "reserve" for r in levy):
@@ -1667,7 +1760,7 @@ def section_for(desc: str) -> str:
     if f == "csos_col":
         return "other"
     if f in ("elec_rec", "water_rec", "sewer_rec", "refuse_rec"):
-        return "municipal"
+        return "recoveries_other"
     if f in ("elec_g", "water_g", "sewer_g", "refuse_g"):
         return "municipal"
     if f in ("eskom", "elec_comm", "int_arr", "invest", "penalty", "rental", "garage"):
@@ -4568,10 +4661,12 @@ def generate_excel(state: dict) -> BytesIO:
     ]
     muni_rec = [x for x in (s.get("municipal") or []) if is_muni_recovery(x.get("desc") or "", x.get("is_recovery"))]
     mark = r
-    bar("Recoveries on Utilities")
-    hdr()
-    a, b = write(muni_rec, recovery_as_income=True)
-    util_tot = tot("TOTAL UTILITY RECOVERIES", a, b)
+    util_tot = None
+    if muni_rec:
+        bar("Recoveries on Utilities")
+        hdr()
+        a, b = write(muni_rec, recovery_as_income=True)
+        util_tot = tot("TOTAL UTILITY RECOVERIES", a, b)
     bar("Municipal Charges")
     hdr()
     a, b = write(muni_gross)
@@ -4585,10 +4680,34 @@ def generate_excel(state: dict) -> BytesIO:
         c.alignment = Alignment(horizontal="center")
     r += 1
     ws.cell(r, 2, "What the complex pays for municipal").font = Font(bold=True)
-    fml(ws.cell(r, 4), f"MAX(0,D{muni_g_tot}-D{util_tot})")
-    fml(ws.cell(r, 6), f"MAX(0,F{muni_g_tot}-F{util_tot})", RED)
+    muni_names_now = {norm(x.get("desc") or "") for x in muni_gross}
+    taken_d, taken_f, taken_rows = [], [], set()
+    for it in s.get("recoveries_other") or []:
+        desc = it.get("desc") or ""
+        if abs(float(it.get("yearly") or 0)) < 0.5 and abs(float(it.get("actual") or 0)) < 0.5:
+            continue
+        against = norm(it.get("claim_against") or "")
+        if not (
+            is_muni_recovery(desc)
+            or _utility_buckets(desc, it.get("claim_against") or "")
+            or against in muni_names_now
+        ):
+            continue
+        rowno = named_rows.get(desc)
+        if not rowno:
+            continue
+        taken_rows.add(rowno)
+        taken_d.append(f"N(D{rowno})")
+        taken_f.append(f"N(F{rowno})")
+    d_expr = f"D{muni_g_tot}" + (f"-D{util_tot}" if util_tot else "")
+    f_expr = f"F{muni_g_tot}" + (f"-F{util_tot}" if util_tot else "")
+    if taken_d:
+        d_expr += "-" + "-".join(taken_d)
+        f_expr += "-" + "-".join(taken_f)
+    fml(ws.cell(r, 4), f"MAX(0,{d_expr})")
+    fml(ws.cell(r, 6), f"MAX(0,{f_expr})", RED)
     fml(ws.cell(r, 7), f"F{r}/12", RED)
-    ws.cell(r, 8, "Already inside the new levy. Not added again. Actual is what the complex paid. Budgeted yearly is in the new levy.").font = Font(italic=True, size=9, color="1F4E79")
+    ws.cell(r, 8, "City bill minus the recoveries typed under Recovery income. Those lines are not repeated here. Already inside the new levy.").font = Font(italic=True, size=9, color="1F4E79")
     ws.cell(r, 8).alignment = Alignment(wrap_text=True, vertical="center")
     net_muni = r
     r += 1
@@ -4770,7 +4889,7 @@ def generate_excel(state: dict) -> BytesIO:
         against = norm(it.get("claim_against") or "")
         if is_muni_recovery(desc) or against in muni_cost_names or bool(against and re.search(r"electric|water|sewer|refuse|rates", against)):
             rowno = named_rows.get(desc)
-            if rowno:
+            if rowno and rowno not in taken_rows:
                 extra_off.append(f"N(F{rowno})")
     for it in s.get("fixed") or []:
         if abs(float(it.get("yearly") or 0)) < 0.5:
@@ -6366,8 +6485,8 @@ def restore_from_app_excel(uploaded) -> dict:
                 yearly = abs(yearly)
             note = str(df.iat[r, i_note] if df.shape[1] > i_note else "") or ""
             dest = current
-            if current == "recoveries_other" and re.search(r"water|electric|sewer|refuse", norm(desc)):
-                dest = "municipal"
+            if dest == "municipal" and is_muni_recovery(desc):
+                dest = "recoveries_other"
             item = row(desc, "" if note in ("nan", "None") else note)
             item["actual"] = actual
             item["pct"] = pct
@@ -8958,7 +9077,7 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
         ag, ar = municipal_split(st.session_state, "actual")
         yg, yr = municipal_split(st.session_state, "yearly")
         st.markdown("**Last year — add the Actual column like this**")
-        st.caption("City-bill actuals are added. Lines named recovered are subtracted. Do not add those actuals on top.")
+        st.caption("The city bill only. Electricity, water, sewerage and refuse recovered from owners are under Recovery income. They are subtracted here and are not listed again.")
         a1, a2, a3 = st.columns(3)
         a1.metric("Actual city bill", money(ag))
         a2.metric("Actual recovered", money(ar))
@@ -8968,6 +9087,8 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
             if act < 0.5:
                 continue
             kind = "subtract" if is_muni_recovery(r.get("desc") or "", r.get("is_recovery")) else "add"
+            if kind == "subtract":
+                continue
             st.write(f"- {r.get('desc')}: Actual {money(act)} — **{kind}**")
         st.write(f"**{money(ag)} − {money(ar)} = {money(ag - ar)}**")
         st.session_state.muni_paid_by_reserve = st.number_input(
