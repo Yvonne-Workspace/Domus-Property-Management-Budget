@@ -801,13 +801,27 @@ def csos_monthly_for_levy(levy_monthly: float) -> float:
     return min(40.0, max(0.0, (float(levy_monthly) - 500.0) * 0.02))
 
 
+def unit_ratio(u: dict) -> float:
+    """Levy share. Old files only stored PQ, so that number is used until a ratio is loaded."""
+    if u.get("Ratio") is not None and u.get("Ratio") != "":
+        return float(u.get("Ratio") or 0)
+    return float(u.get("PQ") or u.get("pq") or 0)
+
+
+def unit_pq(u: dict) -> float:
+    """Reserve share. Falls back to the ratio when the file had only one column."""
+    if u.get("PQ") is not None and u.get("PQ") != "":
+        return float(u.get("PQ") or u.get("pq") or 0)
+    return float(u.get("Ratio") or 0)
+
+
 def scheme_csos_yearly(state: dict, levy_yearly: float) -> float:
     units = state.get("pq") or []
     if units:
         total_m = 0.0
         for u in units:
-            pq = float(u.get("PQ") or 0)
-            total_m += csos_monthly_for_levy(levy_yearly * pq / 12.0)
+            share = unit_ratio(u)
+            total_m += csos_monthly_for_levy(levy_yearly * share / 12.0)
         return total_m * 12.0
     n = max(len(units), 1)
     return csos_monthly_for_levy(levy_yearly / 12.0 / n) * n * 12.0
@@ -1435,7 +1449,7 @@ def pq_bill_lines(state: dict) -> list:
     s = state["sections"]
     out = []
 
-    def add(name, yearly, split="pq"):
+    def add(name, yearly, split="ratio"):
         out.append((str(name), float(yearly or 0), split))
 
     for r in s.get("levy", []):
@@ -1452,11 +1466,11 @@ def pq_bill_lines(state: dict) -> list:
         add("Insurance", insurance_bill_amount(state))
     for r in s.get("levy", []):
         if family(r["desc"]) == "reserve" and not reserve_inside_levy(state) and (float(r.get("yearly") or 0) or float(r.get("actual") or 0)):
-            add("Reserve Fund", reserve_contribution(state), "equal" if state.get("reserve_bill") == "equal" else "pq")
+            add("Reserve Fund", reserve_contribution(state), "equal" if state.get("reserve_bill") == "equal" else "reserve")
             break
     for r in s.get("levy", []):
         if family(r["desc"]) == "csos_inc" and (float(r.get("yearly") or 0) or float(r.get("actual") or 0)):
-            add("CSOS", r.get("yearly"), "csos" if state.get("auto_csos", True) else "pq")
+            add("CSOS", r.get("yearly"), "csos" if state.get("auto_csos", True) else "ratio")
             break
     for r in s.get("levy", []):
         d = r["desc"].lower()
@@ -2039,31 +2053,15 @@ def _pq_from_frame(raw: pd.DataFrame) -> tuple[list, str]:
     if unit_col is None and unit_candidates:
         unit_col = unit_candidates[0]
 
-    pq_candidates = [c for c in body.columns if re.search(r"\bpq\b|quota|ratio|^share$", str(c), re.I)]
-    pq_col, best = None, -1.0
-    for c in pq_candidates:
-        nums = pd.to_numeric(body[c], errors="coerce").fillna(0.0)
-        pos = nums[nums > 0]
-        if len(pos) < 2:
-            continue
-        s = float(pos.sum())
-        score = float(len(pos))
-        if abs(s - 1) < 0.05:
-            score += 200
-        elif abs(s - 1) < 0.25:
-            score += 80
-        if abs(s - 100) < 5:
-            score += 120
-        elif abs(s - 100) < 25:
-            score += 60
-        if score > best:
-            best, pq_col = score, c
-        # WeConnectU leaves the PQ column at 0. The real share is Ratio 1.
-        ratio1 = next((c for c in pq_candidates if re.fullmatch(r"ratio\s*1", str(c).strip(), re.I)), None)
-        if ratio1 is not None:
-            nums = pd.to_numeric(body[ratio1], errors="coerce").fillna(0.0)
-            if float(nums[nums > 0].sum()) > 0:
-                pq_col = ratio1
+    ratio_cols = [c for c in body.columns if re.search(r"ratio", str(c), re.I)]
+    pq_cols = [
+        c for c in body.columns
+        if re.search(r"\bpq\b|participation|quota", str(c), re.I) and not re.search(r"ratio", str(c), re.I)
+    ]
+    ratio_col = next((c for c in ratio_cols if re.fullmatch(r"ratio\s*1", str(c).strip(), re.I)), None)
+    if ratio_col is None and ratio_cols:
+        ratio_col = ratio_cols[0]
+    pq_col = pq_cols[0] if pq_cols else None
     if not unit_col:
         raise ValueError("Need a unit column. Found: " + ", ".join(str(c) for c in cols))
 
@@ -2077,31 +2075,51 @@ def _pq_from_frame(raw: pd.DataFrame) -> tuple[list, str]:
     def _same(reason: str):
         records = equal_pq_records(0, labels)
         return records, (
-            f"Loaded {len(records)} units. {reason} Each unit pays the same. Ratios add to 1."
+            f"Loaded {len(records)} units. {reason} Each unit pays the same. Ratios and PQs add to 1."
         )
 
-    if not pq_col:
-        return _same("The PQ column was empty.")
+    def _as_share(col):
+        nums = pd.to_numeric(body[col], errors="coerce").fillna(0.0)
+        total = float(nums.sum())
+        note = ""
+        if 50 < total < 150:
+            nums = nums / 100.0
+            total = float(nums.sum())
+            note = " Percentages were divided by 100."
+        return nums, total, note
+
+    if ratio_col is None and pq_col is None:
+        return _same("No ratio or PQ column.")
+
+    ratio_nums, ratio_total, ratio_note = (_as_share(ratio_col) if ratio_col is not None else (None, 0.0, ""))
+    pq_nums, pq_total, pq_note = (_as_share(pq_col) if pq_col is not None else (None, 0.0, ""))
+    if ratio_total < 0.0001 and pq_total < 0.0001:
+        return _same("The ratio and PQ columns were empty.")
+    if ratio_total < 0.0001:
+        ratio_nums, ratio_total, ratio_note = pq_nums, pq_total, ""
+        ratio_note = " No ratio column, so the levy uses the PQ as well."
+    if pq_total < 0.0001:
+        pq_nums, pq_total, pq_note = ratio_nums, ratio_total, ""
+        pq_note = " No PQ column, so the reserve uses the ratio as well."
 
     clean = pd.DataFrame({
         "Unit": body[unit_col].astype(str).str.strip(),
-        "PQ": pd.to_numeric(body[pq_col], errors="coerce").fillna(0.0),
+        "Ratio": ratio_nums,
+        "PQ": pq_nums,
     })
     clean = clean[~clean["Unit"].str.lower().isin({"", "nan", "none", "total", "totals"})]
     clean = clean[~clean["Unit"].str.contains(r"^total\b", case=False, na=False)].reset_index(drop=True)
     if clean.empty:
         raise ValueError(f"No unit rows under {unit_col}.")
-    total = float(clean["PQ"].sum())
-    if total < 0.0001:
-        return _same("The PQ column was empty.")
     note = ""
-    if 50 < total < 150:
-        clean["PQ"] = clean["PQ"] / 100.0
-        total = float(clean["PQ"].sum())
-        note = " The file used percentages, so they were divided by 100."
-    if abs(total - 1) > 0.02:
-        note += f" Warning: ratios add to {total:.4f}, not 1.000. Levies will not add up until they do."
-    msg = f"Loaded {len(clean)} units from {pq_col}. Ratio total {total:.6f}.{note}"
+    if abs(float(clean["Ratio"].sum()) - 1) > 0.02:
+        note += f" Warning: ratios add to {float(clean['Ratio'].sum()):.4f}, not 1.000."
+    if abs(float(clean["PQ"].sum()) - 1) > 0.02:
+        note += f" Warning: PQs add to {float(clean['PQ'].sum()):.4f}, not 1.000."
+    msg = (
+        f"Loaded {len(clean)} units. Levy ratios add to {float(clean['Ratio'].sum()):.6f}. "
+        f"Reserve PQs add to {float(clean['PQ'].sum()):.6f}.{ratio_note}{pq_note}{note}"
+    )
     return clean.to_dict("records"), msg
 
 
@@ -2123,7 +2141,7 @@ def equal_pq_records(count: int = 0, names: list | None = None) -> list:
         else:
             pq = share
             running = round(running + share, 10)
-        records.append({"Unit": label, "PQ": pq})
+        records.append({"Unit": label, "PQ": pq, "Ratio": pq})
     return records
 
 
@@ -4957,10 +4975,12 @@ def generate_excel(state: dict) -> BytesIO:
     for it in invoice:
         if it["split"] == "equal":
             captions[it["col"]] = "equal / unit"
+        elif it["split"] == "reserve":
+            captions[it["col"]] = "× PQ"
         elif it["split"] == "csos":
             captions[it["col"]] = "2% of (levy − R500), max R40"
         else:
-            captions[it["col"]] = "× PQ"
+            captions[it["col"]] = "× ratio"
     for col, text in captions.items():
         pq.cell(5, col, text)
         pq.cell(5, col).font = Font(italic=True, size=8, color="666666")
@@ -4978,7 +4998,7 @@ def generate_excel(state: dict) -> BytesIO:
     for block in extra_blocks:
         _group_title(block["pay"], block["will"], block["name"])
     headers = {
-        1: "#", 2: "Unit", 3: "PQ",
+        1: "#", 2: "Unit", 3: "Ratio", 4: "PQ",
         ordinary["pay"]: "Pay now", ordinary["chg"]: "Levy change", ordinary["will"]: "Will pay this year",
         reserve_g["pay"]: "Pay now", reserve_g["chg"]: "Reserve change", reserve_g["will"]: "Will pay this year",
         total_col: "Total", increase_col: "Total increase",
@@ -5006,7 +5026,8 @@ def generate_excel(state: dict) -> BytesIO:
         rr = first_data + i
         pq.cell(rr, 1, i + 1)
         pq.cell(rr, 2, str(u.get("Unit", "")))
-        pq.cell(rr, 3, float(u.get("PQ") or 0)).number_format = "0.000000"
+        pq.cell(rr, 3, unit_ratio(u)).number_format = "0.000000"
+        pq.cell(rr, 4, unit_pq(u)).number_format = "0.000000"
         _link(pq.cell(rr, ordinary["pay"]), f"$C{rr}*{get_column_letter(ordinary['pay'])}$4")
         _link(pq.cell(rr, ordinary["will"]), f"$C{rr}*{get_column_letter(ordinary['will'])}$4")
         _link(pq.cell(rr, ordinary["chg"]), f"{get_column_letter(ordinary['will'])}{rr}-{get_column_letter(ordinary['pay'])}{rr}")
@@ -5014,8 +5035,8 @@ def generate_excel(state: dict) -> BytesIO:
             _link(pq.cell(rr, reserve_g["pay"]), f"{get_column_letter(reserve_g['pay'])}$4/{n_units}")
             _link(pq.cell(rr, reserve_g["will"]), f"{get_column_letter(reserve_g['will'])}$4/{n_units}")
         else:
-            _link(pq.cell(rr, reserve_g["pay"]), f"$C{rr}*{get_column_letter(reserve_g['pay'])}$4")
-            _link(pq.cell(rr, reserve_g["will"]), f"$C{rr}*{get_column_letter(reserve_g['will'])}$4")
+            _link(pq.cell(rr, reserve_g["pay"]), f"$D{rr}*{get_column_letter(reserve_g['pay'])}$4")
+            _link(pq.cell(rr, reserve_g["will"]), f"$D{rr}*{get_column_letter(reserve_g['will'])}$4")
         _link(pq.cell(rr, reserve_g["chg"]), f"{get_column_letter(reserve_g['will'])}{rr}-{get_column_letter(reserve_g['pay'])}{rr}")
         for block in extra_blocks:
             if block["split"] == "equal":
@@ -5031,6 +5052,8 @@ def generate_excel(state: dict) -> BytesIO:
                 _link(pq.cell(rr, it["col"]), f"{letter}$4/{n_units}")
             elif it["split"] == "csos":
                 _link(pq.cell(rr, it["col"]), f"MIN(40,MAX(0,({levy_letter}{rr}-500)*0.02))")
+            elif it["split"] == "reserve":
+                _link(pq.cell(rr, it["col"]), f"$D{rr}*{letter}$4")
             else:
                 _link(pq.cell(rr, it["col"]), f"$C{rr}*{letter}$4")
         if invoice:
@@ -5057,6 +5080,9 @@ def generate_excel(state: dict) -> BytesIO:
     pq.cell(tot_row, 3, f"=SUM(C{first_data}:C{last_u})")
     pq.cell(tot_row, 3).number_format = "0.000000"
     pq.cell(tot_row, 3).font = Font(bold=True)
+    pq.cell(tot_row, 4, f"=SUM(D{first_data}:D{last_u})")
+    pq.cell(tot_row, 4).number_format = "0.000000"
+    pq.cell(tot_row, 4).font = Font(bold=True)
     sum_cols = [
         ordinary["pay"], ordinary["chg"], ordinary["will"],
         reserve_g["pay"], reserve_g["chg"], reserve_g["will"],
@@ -5164,7 +5190,7 @@ def generate_excel(state: dict) -> BytesIO:
             continue
         src = name_to_budget.get(name)
         extra_cols.append((name, src, split, yearly))
-    headers = ["#", "Unit", "PQ"] + [n for n, _ in eu_cols] + [n for n, *_ in extra_cols] + ["Total"]
+    headers = ["#", "Unit", "Ratio", "PQ"] + [n for n, _ in eu_cols] + [n for n, *_ in extra_cols] + ["Total"]
     for i, h in enumerate(headers, 1):
         cell = eu.cell(6, i, h)
         fill(cell, NAVY)
@@ -5173,21 +5199,22 @@ def generate_excel(state: dict) -> BytesIO:
     eu.cell(5, 3, "Whole complex, a year")
     eu.cell(5, 3).font = Font(italic=True, size=8, color="666666")
     for j, (_name, expr) in enumerate(eu_cols):
-        fml(eu.cell(5, 4 + j), expr)
+        fml(eu.cell(5, 5 + j), expr)
     scale = f"IF(BUDGET!F{ord_check}=0,1,BUDGET!F11/BUDGET!F{ord_check})"
     first_u = 7
     for i, u in enumerate(units):
         rr = first_u + i
         eu.cell(rr, 1, i + 1)
         eu.cell(rr, 2, str(u.get("Unit", "")))
-        eu.cell(rr, 3, float(u.get("PQ") or 0)).number_format = "0.000000"
+        eu.cell(rr, 3, unit_ratio(u)).number_format = "0.000000"
+        eu.cell(rr, 4, unit_pq(u)).number_format = "0.000000"
         for j in range(len(eu_cols)):
-            letter = get_column_letter(4 + j)
-            fml(eu.cell(rr, 4 + j), f"$C{rr}*{letter}$5/12*({scale})")
-        levy_letters = [get_column_letter(4 + j) for j in range(len(eu_cols))]
+            letter = get_column_letter(5 + j)
+            fml(eu.cell(rr, 5 + j), f"$C{rr}*{letter}$5/12*({scale})")
+        levy_letters = [get_column_letter(5 + j) for j in range(len(eu_cols))]
         levy_sum = "+".join(f"{c}{rr}" for c in levy_letters) if levy_letters else "0"
         for j, (name, src, split, yearly) in enumerate(extra_cols):
-            col = 4 + len(eu_cols) + j
+            col = 5 + len(eu_cols) + j
             if split == "csos":
                 fml(eu.cell(rr, col), f"MIN(40,MAX(0,({levy_sum})-500)*0.02)")
             elif split == "equal":
@@ -5195,16 +5222,22 @@ def generate_excel(state: dict) -> BytesIO:
                     fml(eu.cell(rr, col), f"{src}/{n_units}")
                 else:
                     fml(eu.cell(rr, col), f"{float(yearly or 0)/12}/{n_units}")
+            elif split == "reserve":
+                if src:
+                    fml(eu.cell(rr, col), f"$D{rr}*{src}")
+                else:
+                    fml(eu.cell(rr, col), f"$D{rr}*{float(yearly or 0)/12}")
             elif src:
                 fml(eu.cell(rr, col), f"$C{rr}*{src}")
             else:
                 fml(eu.cell(rr, col), f"$C{rr}*{float(yearly or 0)/12}")
-        last_col = 3 + len(eu_cols) + len(extra_cols)
-        fml(eu.cell(rr, last_col + 1), f"SUM(D{rr}:{get_column_letter(last_col)}{rr})", TOTAL)
+        last_col = 4 + len(eu_cols) + len(extra_cols)
+        fml(eu.cell(rr, last_col + 1), f"SUM(E{rr}:{get_column_letter(last_col)}{rr})", TOTAL)
     tot = first_u + len(units)
     eu.cell(tot, 2, "TOTAL").font = Font(bold=True)
     eu.cell(tot, 3, f"=SUM(C{first_u}:C{tot-1})").number_format = "0.000000"
-    for col in range(4, 4 + len(eu_cols) + len(extra_cols) + 1):
+    eu.cell(tot, 4, f"=SUM(D{first_u}:D{tot-1})").number_format = "0.000000"
+    for col in range(5, 5 + len(eu_cols) + len(extra_cols) + 1):
         letter = get_column_letter(col)
         fml(eu.cell(tot, col), f"SUM({letter}{first_u}:{letter}{tot-1})", TOTAL)
     eu.column_dimensions["A"].width = 5
@@ -7246,7 +7279,7 @@ def _pr_grids(state: dict, approved: float, current_m: float) -> dict:
         {"cells": [_cell("Overspent"), _cell(money(max(0.0, -close_d)), num=True, pink=close_d < -0.5), _cell(money(max(0.0, -close_f)), num=True, pink=close_f < -0.5), _cell("Above zero is the hole. Not added again.")]},
     ]}
     inside = reserve_inside_levy(state) and reserve > 0.5
-    headers = ["Unit", "PQ", "Pay now"]
+    headers = ["Unit", "Ratio", "PQ", "Pay now"]
     if inside:
         headers += ["Ordinary levy", "Reserve fund"]
     headers += ["Will pay this year", "Levy change", "Reserve change", "Total change", "CSOS", "Total"]
@@ -7255,17 +7288,26 @@ def _pr_grids(state: dict, approved: float, current_m: float) -> dict:
     last_res_m = last_r / 12.0
     pay_m = current_m if current_m > 0.5 else (actual / 12.0 if actual > 0.5 else 0.0)
     pq_rows = []
+    n_units = max(len(state.get("pq") or []), 1)
+    equal_reserve = (state.get("reserve_bill") or "pq") == "equal"
     for u in state.get("pq") or []:
-        quota = float(u.get("PQ") or u.get("pq") or 0)
-        paid = quota * pay_m
-        ordinary_share = quota * (levy_m - res_m) if inside else quota * levy_m
-        reserve_share = quota * res_m
+        ratio = unit_ratio(u)
+        quota = unit_pq(u)
+        paid = ratio * pay_m
+        ordinary_share = ratio * (levy_m - res_m) if inside else ratio * levy_m
+        reserve_share = (res_m / n_units) if equal_reserve else quota * res_m
+        last_reserve_share = (last_res_m / n_units) if equal_reserve else quota * last_res_m
         will = ordinary_share + reserve_share if inside else ordinary_share
         levy_chg = ordinary_share - paid
-        reserve_chg = quota * (res_m - last_res_m)
+        reserve_chg = reserve_share - last_reserve_share
         total_chg = levy_chg + reserve_chg
         csos = csos_monthly_for_levy(will) if state.get("auto_csos", True) else 0.0
-        cells = [_cell(str(u.get("Unit") or "")), _cell(f"{quota:.6f}", num=True), _cell(money(paid), num=True)]
+        cells = [
+            _cell(str(u.get("Unit") or "")),
+            _cell(f"{ratio:.6f}", num=True),
+            _cell(f"{quota:.6f}", num=True),
+            _cell(money(paid), num=True),
+        ]
         if inside:
             cells.append(_cell(money(ordinary_share), num=True))
             cells.append(_cell(money(reserve_share), num=True))
@@ -8471,7 +8513,7 @@ def main():
             type=["csv", "xlsx", "xls", "xlsm"],
             key="pq_sidebar",
         )
-        st.caption("WeConnectU’s unit file, or this budget’s Excel after you correct the PQ sheet. Then click Load PQs. If the PQ column is empty, every unit pays the same. The ratios must add to 1.")
+        st.caption("WeConnectU’s unit file. Levies use the Ratio column. The reserve fund uses the PQ column. If a column is empty, both use the one that has numbers. If every unit pays the same, type the number of units.")
         if pq_up and st.button("Load PQs"):
             try:
                 records, msg = parse_pq_upload(pq_up)
@@ -8567,7 +8609,7 @@ def main():
         st.success(st.session_state.msg)
 
     tabs = st.tabs([
-        "How it works", "Income", "Municipal", "Expenditure",
+        "How it works", "Why the levy is this amount", "Income", "Municipal", "Expenditure",
         "Repair & Maintenance", "Personnel", "Tax", "Special projects", "Reserve fund",
         "10-year plan", "PQ / Levies", "Notes for the PR", "Download", "After the meeting",
     ])
@@ -8686,6 +8728,51 @@ def main():
         )
 
     with tabs[1]:
+        st.subheader("Why the levy is this amount")
+        st.caption(
+            "Ordinary levy only. The reserve fund is split by PQ and is not in this table. "
+            "CSOS is worked out per unit and is not in this percentage. "
+            "A boat levy, or any other levy, is income. It is not in this percentage."
+        )
+        _s = st.session_state
+        _last = ordinary_actual(_s)
+        _months = max(1, int(_s.get("actual_months") or 12))
+        if 0 < _months < 12 and _last > 0.5:
+            _last = _last / _months * 12.0
+        _rows = [
+            ("Municipal, after recoveries", municipal_in_levy(_s)),
+            ("Expenditure", sum(line_in_levy(_s, r) for r in (_s.sections.get("expenditure") or []))),
+            ("Repairs and maintenance", sum(line_in_levy(_s, r) for r in (_s.sections.get("rm") or []))),
+            ("Personnel", sum(line_in_levy(_s, r) for r in (_s.sections.get("personnel") or []))),
+            ("Tax", sum(line_in_levy(_s, r) for r in (_s.sections.get("tax") or []) if is_tax_account(r.get("desc") or ""))),
+            ("Special projects", sum(line_in_levy(_s, r) for r in (_s.sections.get("projects") or []))),
+        ]
+        if _s.get("special_in_ordinary"):
+            _rows.append(("10-year projects in the levy", sum_net(_s.sections.get("special") or [])))
+        if reserve_inside_levy(_s):
+            _rows.append(("Reserve inside the levy", reserve_contribution(_s)))
+        _off_income = income_used(_s)
+        _off_claims = sum(claim_off_amount(r) for r in total_expense_recoveries(_s))
+        if _off_income > 0.5:
+            _rows.append(("Income that lowers the levy", -_off_income))
+        if _off_claims > 0.5:
+            _rows.append(("Recovery off the expense total", -_off_claims))
+        _this = ordinary_total(_s)
+        _up = _this - _last if _last > 0.5 else _this
+        _pct = (_up / _last) if _last > 0.5 else 0.0
+        st.metric("Last year’s ordinary levy", money(_last))
+        st.dataframe(
+            pd.DataFrame([{"What it is": name, "Amount": money(amount)} for name, amount in _rows if abs(amount) > 0.5 or name.startswith("Municipal")]),
+            hide_index=True,
+            use_container_width=True,
+        )
+        c1, c2, c3 = st.columns(3)
+        c1.metric("This year’s ordinary levy", money(_this))
+        c2.metric("Increase", money(_up))
+        c3.metric("Increase %", f"{_pct * 100:.1f}%")
+        st.caption("The percentage is (this year − last year) ÷ last year. It follows the rand. It does not set the rand.")
+
+    with tabs[2]:
         st.info("Ordinary levies update when you save the cost sections. The reserve contribution is on the Reserve fund tab. It is not a row in this list.")
         st.session_state.insurance_mode = st.radio(
             "Insurance — how do owners pay it?",
@@ -8851,7 +8938,7 @@ def main():
             "Garden repairs stay in the levy. Do not put insurance here.",
         )
 
-    with tabs[2]:
+    with tabs[3]:
         ag, ar = municipal_split(st.session_state, "actual")
         yg, yr = municipal_split(st.session_state, "yearly")
         st.markdown("**Last year — add the Actual column like this**")
@@ -8962,7 +9049,7 @@ def main():
             move=True,
         )
 
-    with tabs[3]:
+    with tabs[4]:
         section_form(
             "expenditure",
             "Expenditure",
@@ -8979,7 +9066,7 @@ def main():
         )
         subs_editor("expenditure")
 
-    with tabs[4]:
+    with tabs[5]:
         over_pay = [
             it for it in (st.session_state.sections.get("rm") or [])
             if float(it.get("insurance") or 0) > float(it.get("yearly") or 0) + 0.5
@@ -9020,7 +9107,7 @@ def main():
         )
         subs_editor("rm")
 
-    with tabs[5]:
+    with tabs[6]:
         section_form(
             "personnel",
             "Personnel",
@@ -9032,7 +9119,7 @@ def main():
             move=True,
         )
 
-    with tabs[6]:
+    with tabs[7]:
         other_inc, tax_est = estimate_income_tax(st.session_state)
         st.subheader("Income tax")
         st.markdown(
@@ -9117,7 +9204,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             move=True,
         )
 
-    with tabs[7]:
+    with tabs[8]:
         section_form(
             "projects",
             "Special projects",
@@ -9128,7 +9215,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             move=True,
         )
 
-    with tabs[8]:
+    with tabs[9]:
         st.subheader("Reserve fund budget")
         st.caption(
             "This is the savings account. It is not Levy Income. "
@@ -9478,7 +9565,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         )
         st.caption("The opening box is the first day of the Actual year, not the year-end closing and not the balance today. Interest is added on its own line. It is not already inside the opening. Spent is what was paid. The plan for the budget year is not taken off the actual year.")
 
-    with tabs[10]:
+    with tabs[11]:
         st.subheader("PQ / levy schedule")
         st.caption("Choose the unit ratio Excel here, or use All units pay the same on the left when every home pays the same. WeConnectU’s PQ column is often 0 — we use Ratio 1. The ratios must add to 1.000.")
         pq_here = st.file_uploader(
@@ -9627,7 +9714,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             else:
                 st.caption("Type the current ordinary levy on the left to fill Pay now. It does not change the budget.")
 
-    with tabs[9]:
+    with tabs[10]:
         st.subheader("10-year maintenance plan")
         st.caption(
             "Type the plan, or paste it from Excel, including the year headings. "
@@ -9748,10 +9835,10 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.success(f"Saved {len(kept)} projects. The Reserve fund tab and the reserve sheet use this plan. Deleted rows stay deleted.")
             st.rerun()
 
-    with tabs[11]:
+    with tabs[12]:
         show_pr_notes(st.session_state)
 
-    with tabs[12]:
+    with tabs[13]:
         st.subheader("Download Excel")
         st.caption("Budget, Reserve, PQ and 10-year plan. Special projects that must be done now are on the Budget sheet, inside the levy. Yellow cells are Budgeted Yearly. Type the rand. The levy follows the rand.")
         st.checkbox(
@@ -9811,7 +9898,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
 
-    with tabs[13]:
+    with tabs[14]:
         st.subheader("After the meeting")
         st.caption(
             "This does not change the other tabs. It builds a copy. "
