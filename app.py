@@ -9548,17 +9548,13 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         budget_label = budget_year_label(st.session_state)
         st.caption("Upload the reserve actual-vs-budget file on the left, only if this complex has one.")
 
-        st.markdown(f"**Jobs — {actual_label} budgeted, and the {budget_label} budget**")
+        st.markdown(f"**10-year maintenance plan — current year ({actual_label})**")
         st.caption(
-            "These rows come from the 10-year plan. "
-            f"The year on the left is the budget year, {budget_label}. "
-            f"Budgeted is what {actual_label} allowed. Spent is what the reserve paid in {actual_label}. "
-            f"{budget_label} is the budget you are preparing. "
-            "Save, then download. On the Excel sheet the actual year is listed first. The budget year is underneath, in yellow. "
-            "Only Agreed reserve is yellow in the top block. Last year’s contribution and the opening balance are locked. "
-            "The closing subtracts Spent. It does not subtract Budgeted."
+            f"What {actual_label} allowed, and what the reserve spent. "
+            "Change the amounts in the grid. Delete a row to remove that job from this year. Then Save."
         )
-        job_rows = []
+        current_rows = []
+        budget_rows = []
         special_by = {}
         for old in st.session_state.sections.get("special") or []:
             key = norm(old.get("desc") or "")
@@ -9576,102 +9572,159 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             old = special_by.get(key) or {}
             allowed = plan_amount(p.get("years") or [], fy_start - 1)
             spent = float(old.get("actual") or 0)
-            job_rows.append({
-                "Job": desc,
-                "Budgeted": cents_text(allowed),
-                "Spent": cents_text(spent),
-                "Over / under": cents_text(spent - allowed),
-                budget_label: cents_text(plan_amount(p.get("years") or [], fy_start)),
-                "Notes": "" if re.match(r"20\d{2} is (this|the budget) year", str(old.get("note") or "")) else (old.get("note") or ""),
-            })
+            nxt = plan_amount(p.get("years") or [], fy_start)
+            if allowed > 0.5 or spent > 0.5:
+                current_rows.append({"Job": desc, "Budgeted": allowed, "Spent": spent})
+            if nxt > 0.5:
+                budget_rows.append({"Job": desc, "Amount": nxt})
         for key, old in special_by.items():
             if key in seen_jobs or re.fullmatch(r"special project \d+|maintenance project \d+", key):
                 continue
             desc = str(old.get("desc") or "").strip()
             if not desc:
                 continue
-            if "actual_budget" in old:
-                budgeted = float(old.get("actual_budget") or 0)
-            else:
-                budgeted = float(old.get("this_budget") or 0)
+            budgeted = float(old.get("actual_budget") if "actual_budget" in old else old.get("this_budget") or 0)
             spent = float(old.get("actual") or 0)
             nxt = float(old.get("yearly") or 0)
-            job_rows.append({
-                "Job": desc,
-                "Budgeted": cents_text(budgeted),
-                "Spent": cents_text(spent),
-                "Over / under": cents_text(spent - budgeted),
-                budget_label: cents_text(nxt),
-                "Notes": old.get("note") or "",
-            })
-        if not job_rows:
-            st.info("No 10-year jobs yet. Open 10-year plan, next to this tab. Paste or type the plan, then come back here and type what was spent.")
-        else:
-            reserve_nonce = int(st.session_state.get("_nonce_reserve_jobs") or 0)
-            edited_jobs = st.data_editor(
-                pd.DataFrame(job_rows),
-                hide_index=True,
-                use_container_width=True,
-                key=f"reserve_jobs_{reserve_nonce}",
-                column_config={
-                    "Job": st.column_config.TextColumn("Job", disabled=True),
-                    "Budgeted": st.column_config.TextColumn("Budgeted", help=f"What {actual_label} allowed. 100 000,00 means one hundred thousand, not one million."),
-                    "Spent": st.column_config.TextColumn("Spent", help=f"What the reserve paid in {actual_label}. The closing subtracts this."),
-                    "Over / under": st.column_config.TextColumn("Over / under", disabled=True, help="Spent minus Budgeted. Above zero means it cost more than was allowed."),
-                    budget_label: st.column_config.TextColumn(budget_label, help=f"The {budget_label} budget. 100 000,00 means one hundred thousand. The comma is the cents."),
-                    "Notes": st.column_config.TextColumn("Notes"),
-                },
-                disabled=["Over / under", "Job"],
-            )
-            if st.button("Save reserve jobs", type="primary"):
-                plan_rows = st.session_state.setdefault("ymp", [])
-                specials = st.session_state.sections.setdefault("special", [])
-                year_idx = fy_start - PLAN_BASE
-                start_idx = (fy_start - 1) - PLAN_BASE
-                for _, rec in edited_jobs.iterrows():
+            if budgeted > 0.5 or spent > 0.5:
+                current_rows.append({"Job": desc, "Budgeted": budgeted, "Spent": spent})
+            if nxt > 0.5:
+                budget_rows.append({"Job": desc, "Amount": nxt})
+        current_keys = {norm(r["Job"]) for r in current_rows}
+        budget_keys = {norm(r["Job"]) for r in budget_rows}
+        reserve_nonce = int(st.session_state.get("_nonce_reserve_jobs") or 0)
+        current_df = pd.DataFrame(current_rows, columns=["Job", "Budgeted", "Spent"])
+        edited_current = st.data_editor(
+            current_df,
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            key=f"reserve_current_{reserve_nonce}",
+            column_config={
+                "Job": st.column_config.TextColumn("Job"),
+                "Budgeted": st.column_config.NumberColumn("Budgeted", format="%.2f", help=f"What {actual_label} allowed."),
+                "Spent": st.column_config.NumberColumn("Spent", format="%.2f", help=f"What the reserve paid in {actual_label}. The closing subtracts this."),
+            },
+        )
+        st.markdown(f"**10-year maintenance plan — budgeted year ({budget_label})**")
+        st.caption(
+            f"The jobs for {budget_label}. Change the amount, add a job, or delete a row to remove it. Then Save."
+        )
+        budget_df = pd.DataFrame(budget_rows, columns=["Job", "Amount"])
+        edited_budget = st.data_editor(
+            budget_df,
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            key=f"reserve_budget_{reserve_nonce}",
+            column_config={
+                "Job": st.column_config.TextColumn("Job"),
+                "Amount": st.column_config.NumberColumn("Amount", format="%.2f", help=f"The {budget_label} amount. This is not taken off the current year."),
+            },
+        )
+        if st.button("Save reserve jobs", type="primary"):
+            plan_rows = st.session_state.setdefault("ymp", [])
+            specials = st.session_state.sections.setdefault("special", [])
+            year_idx = fy_start - PLAN_BASE
+            start_idx = (fy_start - 1) - PLAN_BASE
+
+            def _kept(frame):
+                out = []
+                for _, rec in frame.iterrows():
                     desc = str(rec.get("Job") or "").strip()
-                    if not desc:
+                    if not desc or desc.lower() in ("none", "nan"):
                         continue
-                    spent = abs(cell_num(rec.get("Spent")))
-                    budgeted = abs(cell_num(rec.get("Budgeted")))
-                    nxt = abs(cell_num(rec.get(budget_label)))
-                    note = clean_note(rec.get("Notes"))
-                    hit = next((it for it in specials if norm(it.get("desc") or "") == norm(desc)), None)
-                    if hit is None:
-                        hit = row(desc, note)
-                        specials.append(hit)
-                    hit["actual"] = spent
-                    hit["actual_budget"] = budgeted
-                    if fy_start == NOW_YEAR:
-                        hit["this_budget"] = nxt
-                    elif fy_start == NOW_YEAR + 1:
-                        hit["yearly"] = nxt
-                    if note:
-                        hit["note"] = note
-                        hit["note_edited"] = True
-                    plan = next((p for p in plan_rows if norm(p.get("desc") or "") == norm(desc)), None)
-                    if plan is None:
-                        years = [0.0] * PLAN_SLOTS
-                        plan = {
-                            "desc": desc, "years": years, "first_cycle": "", "freq": "",
-                            "estimate": 0.0, "note": note,
-                        }
-                        plan_rows.append(plan)
+                    out.append(rec)
+                return out
+
+            kept_current = _kept(edited_current)
+            kept_budget = _kept(edited_budget)
+            saved_current = {norm(str(r.get("Job") or "")): r for r in kept_current}
+            saved_budget = {norm(str(r.get("Job") or "")): r for r in kept_budget}
+
+            def _plan_for(desc):
+                plan = next((p for p in plan_rows if norm(p.get("desc") or "") == norm(desc)), None)
+                if plan is None:
+                    plan = {"desc": desc, "years": [0.0] * PLAN_SLOTS, "first_cycle": "", "freq": "", "estimate": 0.0, "note": ""}
+                    plan_rows.append(plan)
+                plan["years"] = (list(plan.get("years") or []) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
+                return plan
+
+            def _special_for(desc):
+                hit = next((it for it in specials if norm(it.get("desc") or "") == norm(desc)), None)
+                if hit is None:
+                    hit = row(desc, "")
+                    specials.append(hit)
+                return hit
+
+            for key in current_keys:
+                if key in saved_current:
+                    continue
+                desc = next((r["Job"] for r in current_rows if norm(r["Job"]) == key), "")
+                if not desc:
+                    continue
+                plan = next((p for p in plan_rows if norm(p.get("desc") or "") == key), None)
+                if plan is not None and 0 <= start_idx < PLAN_SLOTS:
                     years = (list(plan.get("years") or []) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
-                    if 0 <= start_idx < PLAN_SLOTS:
-                        years[start_idx] = budgeted
-                    if 0 <= year_idx < PLAN_SLOTS:
-                        years[year_idx] = nxt
+                    years[start_idx] = 0.0
                     plan["years"] = years
-                st.session_state["_nonce_reserve_jobs"] = reserve_nonce + 1
-                st.session_state.msg = "Reserve jobs saved. Spent comes off the closing. Budgeted does not."
-                st.rerun()
-            waiting = [j for j in job_rows if cell_num(j["Budgeted"]) > 0.5 and cell_num(j["Spent"]) < 0.5]
-            if waiting:
-                st.caption(
-                    f"{len(waiting)} jobs have a budget and no spend. "
-                    "Those amounts stay on the list. They come off the reserve only when you type them under Spent, then Save reserve jobs."
-                )
+                hit = next((it for it in specials if norm(it.get("desc") or "") == key), None)
+                if hit is not None:
+                    hit["actual"] = 0.0
+                    hit["actual_budget"] = 0.0
+            for key in budget_keys:
+                if key in saved_budget:
+                    continue
+                plan = next((p for p in plan_rows if norm(p.get("desc") or "") == key), None)
+                if plan is not None and 0 <= year_idx < PLAN_SLOTS:
+                    years = (list(plan.get("years") or []) + [0.0] * PLAN_SLOTS)[:PLAN_SLOTS]
+                    years[year_idx] = 0.0
+                    plan["years"] = years
+                hit = next((it for it in specials if norm(it.get("desc") or "") == key), None)
+                if hit is not None:
+                    hit["yearly"] = 0.0
+
+            for rec in kept_current:
+                desc = str(rec.get("Job") or "").strip()
+                spent = abs(cell_num(rec.get("Spent")))
+                budgeted = abs(cell_num(rec.get("Budgeted")))
+                plan = _plan_for(desc)
+                if 0 <= start_idx < PLAN_SLOTS:
+                    plan["years"][start_idx] = budgeted
+                hit = _special_for(desc)
+                hit["actual"] = spent
+                hit["actual_budget"] = budgeted
+            for rec in kept_budget:
+                desc = str(rec.get("Job") or "").strip()
+                nxt = abs(cell_num(rec.get("Amount")))
+                plan = _plan_for(desc)
+                if 0 <= year_idx < PLAN_SLOTS:
+                    plan["years"][year_idx] = nxt
+                hit = _special_for(desc)
+                hit["yearly"] = nxt
+                if fy_start == NOW_YEAR:
+                    hit["this_budget"] = nxt
+
+            def _empty_plan(plan):
+                return not any(abs(float(y or 0)) > 0.5 for y in (plan.get("years") or []))
+
+            still = set(saved_current) | set(saved_budget)
+            st.session_state["ymp"] = [
+                p for p in plan_rows
+                if norm(p.get("desc") or "") in still or not _empty_plan(p)
+            ]
+            st.session_state.sections["special"] = [
+                it for it in specials
+                if norm(it.get("desc") or "") in still
+                or float(it.get("actual") or 0) > 0.5
+                or float(it.get("yearly") or 0) > 0.5
+                or float(it.get("actual_budget") or 0) > 0.5
+            ]
+            st.session_state["_nonce_reserve_jobs"] = reserve_nonce + 1
+            st.session_state["_nonce_special"] = int(st.session_state.get("_nonce_special") or 0) + 1
+            st.session_state["ymp_nonce"] = int(st.session_state.get("ymp_nonce") or 0) + 1
+            st.session_state.msg = "Reserve jobs saved. A deleted row is removed from that year. Spent comes off the closing. The budgeted year does not."
+            st.rerun()
         opening = float(st.session_state.reserve_balance or 0)
         last = float(reserve_line.get("actual") or 0) if reserve_line is not None else 0.0
         spent_last = municipal_paid_by_reserve(st.session_state)
