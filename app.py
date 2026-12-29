@@ -8642,6 +8642,7 @@ Municipal, expenditure, repairs, personnel, tax and special projects: type the a
 Type a GL code where the column is shown. The Excel uses the same code.
 A breakdown adds up to the main line. The parts are not added again.
 The reserve contribution, the interest and the jobs stay on the Reserve fund tab.
+Then **10-year plan**, **Notes for the PR**, and **After the meeting**, in that order.
 On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly, Notes, the levy increase % and the estimate notice. Then open Download and Build Excel file.
 """)
 
@@ -8979,7 +8980,7 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
     tabs = st.tabs([
         "Income", "Municipal", "Expenditure",
         "Repair & Maintenance", "Personnel", "Tax", "Special projects", "Reserve fund",
-        "10-year plan", "PQ / Levies", "Notes for the PR", "Download", "After the meeting",
+        "10-year plan", "Notes for the PR", "After the meeting", "PQ / Levies", "Download",
         "Budget Explanation",
     ])
 
@@ -9643,7 +9644,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         )
         st.caption("The opening box is the first day of the Actual year, not the year-end closing and not the balance today. Interest is added on its own line. It is not already inside the opening. Spent is what was paid. The plan for the budget year is not taken off the actual year.")
 
-    with tabs[9]:
+    with tabs[11]:
         st.subheader("PQ / levy schedule")
         st.caption("Levies use Ratio. The reserve uses PQ. If the file has only one column, both use it, and the message says so. Both columns should add to 1.")
         pq_here = st.file_uploader(
@@ -9873,10 +9874,10 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.success(f"Saved {len(kept)} projects. The Reserve fund tab and the reserve sheet use this plan. Deleted rows stay deleted.")
             st.rerun()
 
-    with tabs[10]:
+    with tabs[9]:
         show_pr_notes(st.session_state)
 
-    with tabs[11]:
+    with tabs[12]:
         st.subheader("Download Excel")
         st.caption("Budget, Reserve, PQ and 10-year plan. Yellow cells are Budgeted Yearly. Type the rand. The levy follows the rand.")
         st.caption("To show or hide a column, open Excel sheet on the left and click Yes or No. To leave a whole section off, such as Other Income, tick Do not show this section on the Excel sheet under that section. Then Build Excel file.")
@@ -9930,7 +9931,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
 
-    with tabs[12]:
+    with tabs[10]:
         st.subheader("After the meeting")
         st.caption(
             "This does not change the other tabs. It builds a copy. "
