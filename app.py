@@ -4723,27 +4723,49 @@ def generate_excel(state: dict) -> BytesIO:
         fml(ws.cell(r, 4), f"MAX(0,D{net_muni}-N(D{paid_row}))", RED)
         fml(ws.cell(r, 7), f"D{r}/12", RED)
         r += 1
-    actual_gaps = municipal_gaps(state, "actual")
-    under_rows = [g for g in actual_gaps if g["gap"] > 1]
+    actual_map = {g["name"]: g for g in municipal_gaps(state, "actual")}
+    yearly_map = {g["name"]: g for g in municipal_gaps(state, "yearly")}
+    gap_order = ["Electricity", "Water", "Sewerage", "Refuse", "Sewer plant electricity", "Rates", "Other municipal"]
+    gap_names = [n for n in gap_order if n in actual_map or n in yearly_map]
+    gap_names += [n for n in list(actual_map) + list(yearly_map) if n not in gap_names]
+    under_rows = []
+    for name in gap_names:
+        ag = actual_map.get(name) or {}
+        yg = yearly_map.get(name) or {}
+        if float(ag.get("gap") or 0) > 1 or float(yg.get("gap") or 0) > 1:
+            under_rows.append((name, ag, yg))
     if under_rows:
         ws.cell(r, 2, "Why the complex still pays this").font = Font(bold=True, size=10, color="9C0006")
         r += 1
-        ws.cell(r, 2, "It is not an extra charge. Either the complex pays it (owners are not billed on their own account), there may be a leak, or it is for communal property such as gates, lights and the common ground.").font = Font(italic=True, size=9, color="9C0006")
+        ws.cell(
+            r, 2,
+            "It is not an extra charge. Either the complex pays it (owners are not billed on their own account), there may be a leak, or it is for communal property such as gates, lights and the common ground. "
+            "Actual is last year. Budgeted yearly is what goes into the new levy. These lines are not added again.",
+        ).font = Font(italic=True, size=9, color="9C0006")
         ws.cell(r, 2).alignment = Alignment(wrap_text=True, vertical="center")
         ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=8)
-        ws.row_dimensions[r].height = 32
+        ws.row_dimensions[r].height = 36
         r += 1
-        for g in under_rows:
-            grefs = [f"D{named_rows[d]}" for d in g["gross_descs"] if d in named_rows]
-            rrefs = [f"D{named_rows[d]}" for d in g["rec_descs"] if d in named_rows]
-            ws.cell(r, 2, f"{g['name']} — complex still pays (actual)")
-            if grefs or rrefs:
-                gf = "+".join(grefs) if grefs else "0"
-                rf = "+".join(rrefs) if rrefs else "0"
-                fml(ws.cell(r, 4), f"MAX(0,({gf})-({rf}))", RED)
+        for name, ag, yg in under_rows:
+            gross_descs = list(dict.fromkeys((ag.get("gross_descs") or []) + (yg.get("gross_descs") or [])))
+            rec_descs = list(dict.fromkeys((ag.get("rec_descs") or []) + (yg.get("rec_descs") or [])))
+            ws.cell(r, 2, f"{name} — complex still pays")
+
+            def _side(descs, col):
+                cells = [f"{col}{named_rows[d]}" for d in descs if d in named_rows]
+                return "+".join(cells) if cells else "0"
+
+            g_d, r_d = _side(gross_descs, "D"), _side(rec_descs, "D")
+            g_f, r_f = _side(gross_descs, "F"), _side(rec_descs, "F")
+            if gross_descs or rec_descs:
+                fml(ws.cell(r, 4), f"MAX(0,({g_d})-({r_d}))", RED)
+                fml(ws.cell(r, 6), f"MAX(0,({g_f})-({r_f}))", RED)
             else:
-                inp(ws.cell(r, 4), max(0.0, g["gap"]), MONEY)
-            fml(ws.cell(r, 7), f"D{r}/12")
+                inp(ws.cell(r, 4), max(0.0, float(ag.get("gap") or 0)), MONEY)
+                inp(ws.cell(r, 6), max(0.0, float(yg.get("gap") or 0)), MONEY)
+                fill(ws.cell(r, 4), RED)
+                fill(ws.cell(r, 6), RED)
+            fml(ws.cell(r, 7), f"F{r}/12", RED)
             r += 1
     elif paid_amt <= 0.5:
         ws.cell(r, 2, "If this is zero, owners paid the city bill back. There is no municipal shortfall.").font = Font(italic=True, size=9, color="666666")
@@ -9178,6 +9200,13 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
                 )
         if not under and not over and (ag > 1 or ar > 1):
             st.success("This year the recoveries match the city bill. There is no current shortfall.")
+        budget_under = [x for x in municipal_gaps(st.session_state, "yearly") if x["gap"] > 1]
+        if budget_under:
+            st.caption("Budgeted yearly is what stays in the new levy. These lines are not added again.")
+            for x in budget_under:
+                st.write(
+                    f"- **{x['name']}**: city {money(x['gross'])} − recovered {money(x['rec'])} = **{money(x['gap'])}** a year ({money(x['gap'] / 12)} a month)"
+                )
         st.markdown("**This year — Budgeted yearly**")
         n1, n2, n3 = st.columns(3)
         n1.metric("Budget city bill", money(yg))
