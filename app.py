@@ -5027,7 +5027,7 @@ def generate_excel(state: dict) -> BytesIO:
         ws["AA1"].number_format = MONEY
         wb.defined_names.add(DefinedName(name="PayNow", attr_text="BUDGET!$AA$1"))
         ws.column_dimensions["AA"].hidden = True
-        if True:
+        if state.get("show_levy_pct"):
             ws.merge_cells("B5:D5")
             ws["B5"] = "Ordinary levy increase"
             ws["B5"].font = Font(name="Calibri", bold=True, size=14, color=NAVY)
@@ -8644,7 +8644,7 @@ def main():
 2. **Complex Info.** The name, the logo and the financial year. The logo sits on the left of the Excel. Domus stays on the right. Restore does not keep the picture, so upload it again.
 3. **Info Upload.** Every PDF and Excel: the financial statement, WeConnectU Actual vs Budget, the PQ file, the reserve file, and the 10-year plan. If every unit pays the same, type the number of units here instead of a PQ file.
 4. **Financial.** The current ordinary levy for one month, the months in the Actual column, the reserve opening balance, what was collected, and how owners pay the reserve.
-5. **Excel sheet.** Yes or No for the GL code, Monthly and Notes. Show %, Rand value and the 10-month estimate are on the Download tab. None of these change the levy.
+5. **Excel sheet.** Yes or No for the GL code, Monthly and Notes. On Download there are two % ticks: one for the % column in every section, and one for the % at the top. Neither changes the levy.
 
 ### Budget Explanation
 Two budgets, kept apart. The ordinary levy is one. The reserve fund is the other. The two percentages are not added together. Each tab is explained there.
@@ -8664,7 +8664,7 @@ Type a GL code where the column is shown. The Excel uses the same code.
 A breakdown adds up to the main line. The parts are not added again.
 The reserve contribution, the interest and the jobs stay on the Reserve fund tab.
 The 10-year plan is uploaded on the left, under Info Upload, and the jobs are checked on the Reserve fund tab.
-On the left, **Excel sheet** is Yes or No for the GL code, Monthly and Notes. On Download, tick Show %, Rand value, or the 10-month estimate. Then Build Excel file.
+On the left, **Excel sheet** is Yes or No for the GL code, Monthly and Notes. On Download, **Show % in all the sections** adds the % column. **Show the % on top** puts the ordinary levy % above the meeting block. Then Build Excel file.
 """)
 
         with st.expander("1. Keep your work", expanded=False):
@@ -8972,7 +8972,7 @@ On the left, **Excel sheet** is Yes or No for the GL code, Monthly and Notes. On
             )
 
         with st.expander("5. Excel sheet", expanded=False):
-            st.caption("Yes shows that column on the Excel. No hides it. This does not change the levy. Show %, Rand value and the 10-month estimate are on the Download tab.")
+            st.caption("Yes shows that column on the Excel. No hides it. This does not change the levy. The two % choices are on the Download tab.")
             _excel_yes_no("Show the GL code on the Excel sheet?", "show_gl_col", True)
             _excel_yes_no("Show Monthly on the Excel sheet?", "show_monthly", True)
             _excel_yes_no("Show Notes on the Excel sheet?", "show_notes", True)
@@ -9993,9 +9993,14 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         st.subheader("Download Excel")
         st.caption("Budget, Reserve, PQ and 10-year plan. Yellow cells are Budgeted Yearly. The levy follows the rand.")
         st.checkbox(
-            "Show %",
+            "Show % in all the sections",
             key="show_pct",
-            help="Adds the % column on each line. The ordinary levy % is always at the top of the Budget sheet, and the reserve % is always at the top of the Reserve sheet. The % follows the rand. It does not change the levy.",
+            help="Adds the % column on every line in every section. The % follows the rand. It does not change the levy.",
+        )
+        st.checkbox(
+            "Show the % on top",
+            key="show_levy_pct",
+            help="Puts the ordinary levy increase % above the meeting block on the Budget sheet. The reserve % stays at the top of the Reserve sheet. It does not change the levy.",
         )
         st.checkbox(
             "Rand value",
