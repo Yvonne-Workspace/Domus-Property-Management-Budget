@@ -485,17 +485,8 @@ def cost_net(state: dict, r: dict) -> float:
 
 
 def income_used(state: dict) -> float:
-    """Income ticked to bring the ordinary levy down. Ordinary, reserve and CSOS never do."""
-    total = 0.0
-    for r in (state.get("sections") or {}).get("other") or []:
-        if r.get("reduces_levy"):
-            total += max(0.0, float(r.get("yearly") or 0))
-    for r in (state.get("sections") or {}).get("levy") or []:
-        if r.get("reduces_levy") and levy_line_can_reduce(r.get("desc") or ""):
-            if goes_to_municipal(r) or goes_to_reserve(r, state):
-                continue
-            total += max(0.0, float(r.get("yearly") or 0))
-    return total
+    """Levy lines and other income do not reduce the ordinary levy."""
+    return 0.0
 
 
 def goes_to_municipal(item: dict) -> bool:
@@ -505,12 +496,8 @@ def goes_to_municipal(item: dict) -> bool:
 
 
 def municipal_from_special(state: dict) -> float:
-    """Budgeted special levies that pay the city bill. Taken off the municipal net once."""
-    total = 0.0
-    for r in (state.get("sections") or {}).get("levy") or []:
-        if goes_to_municipal(r):
-            total += max(0.0, float(r.get("yearly") or 0))
-    return total
+    """A levy is not taken off the city bill. Only a recovery does that."""
+    return 0.0
 
 
 def goes_to_reserve(item: dict, state: dict) -> bool:
@@ -686,31 +673,27 @@ def fixed_matches(cost_desc: str, fixed_desc: str, state: dict | None = None) ->
 
 
 def matching_fixed_lines(state: dict, desc: str) -> list:
-    """Fixed charges that come off this cost. One charge is used once, on the closest line."""
-    costs = []
-    for key in ("expenditure", "rm", "personnel", "tax"):
-        for r in (state.get("sections") or {}).get(key) or []:
-            name = r.get("desc") or ""
-            if name:
-                costs.append(name)
+    """A fixed charge comes off the cost named in Comes off. The words are not guessed.
+    A municipal name is taken off the city bill instead, so it is not taken twice.
+    """
+    target = norm(desc)
+    if not target:
+        return []
+    muni_names = {
+        norm(r.get("desc") or "")
+        for r in (state.get("sections") or {}).get("municipal") or []
+        if not is_muni_recovery(r.get("desc") or "", r.get("is_recovery"))
+    }
     out = []
     for r in (state.get("sections") or {}).get("fixed") or []:
         if float(r.get("yearly") or 0) < 0.5:
             continue
-        fd = r.get("desc") or ""
-        if not fixed_matches(desc, fd, state):
+        if "insur" in (r.get("desc") or "").lower():
             continue
-        best = desc
-        best_score = 3 if re.search(r"service|contract", desc, re.I) else 1
-        for other in costs:
-            if other == desc or not fixed_matches(other, fd, state):
-                continue
-            score = 3 if re.search(r"service|contract", other, re.I) else 1
-            if score > best_score:
-                best = other
-                best_score = score
-        if best == desc:
-            out.append(r)
+        against = norm(r.get("claim_against") or "")
+        if not against or against != target or against in muni_names:
+            continue
+        out.append(r)
     return out
 
 
@@ -737,10 +720,12 @@ def recovery_lines_for(state: dict, desc: str) -> list:
 
 
 def fixed_cover(state: dict, desc: str) -> float:
-    """What owners pay aside for this cost. Taken out of the levy once, not twice."""
+    """What owners pay aside. Two different amounts both come off. The same rand typed twice comes off once."""
     fixed = sum(float(r.get("yearly") or 0) for r in matching_fixed_lines(state, desc))
     rec = sum(abs(float(r.get("yearly") or 0)) for r in recovery_lines_for(state, desc))
-    return max(fixed, rec)
+    if fixed > 0.5 and rec > 0.5 and abs(fixed - rec) < 0.5:
+        return fixed
+    return fixed + rec
 
 
 def line_in_levy(state: dict, r: dict) -> float:
@@ -776,8 +761,8 @@ def billed_as_equal_charge(desc: str, state: dict) -> bool:
 
 
 def reserve_inside_levy(state: dict) -> bool:
-    """True = the contribution is inside the ordinary levy. False = its own line on the invoice."""
-    return (state.get("reserve_bill") or "pq") == "levy"
+    """The reserve is its own line. It is never added into the ordinary levy."""
+    return False
 
 
 def skip_from_ordinary(r: dict, state: dict, ignore_reserve: bool = False) -> bool:
@@ -837,6 +822,29 @@ def municipal_split(state: dict, field: str) -> tuple[float, float]:
             rec += y
         else:
             gross += y
+    named = {norm(r.get("desc") or "") for r in state["sections"].get("municipal") or []}
+    muni_costs = {
+        norm(r.get("desc") or "")
+        for r in state["sections"].get("municipal") or []
+        if not is_muni_recovery(r.get("desc") or "", r.get("is_recovery"))
+    }
+    for r in state["sections"].get("recoveries_other") or []:
+        desc = r.get("desc") or ""
+        if norm(desc) in named:
+            continue
+        y = abs(float(r.get(field) or 0))
+        if y < 0.5:
+            continue
+        against = norm(r.get("claim_against") or "")
+        if is_muni_recovery(desc) or against in muni_costs or bool(re.search(r"electric|water|sewer|refuse|rates", against)):
+            rec += y
+    for r in state["sections"].get("fixed") or []:
+        y = abs(float(r.get(field) or 0))
+        if y < 0.5 or "insur" in (r.get("desc") or "").lower():
+            continue
+        against = norm(r.get("claim_against") or "")
+        if against and against in muni_costs:
+            rec += y
     return gross, rec
 
 
@@ -1483,7 +1491,7 @@ def pq_bill_lines(state: dict) -> list:
         if y < 0.5:
             continue
         d = (r.get("desc") or "").lower()
-        if "insurance" in d and insurance_on_pq(state):
+        if "insur" in d or not (r.get("claim_against") or "").strip():
             continue
         add(r.get("desc") or "Extra charge", y, "equal")
     return out
@@ -2200,22 +2208,10 @@ def match_into(extracted: list, sections: dict) -> tuple[dict, int]:
             ):
                 continue
             nd, ni = norm(src["desc"]), norm(it["desc"])
-            if re.fullmatch(r"special project \d+|maintenance project \d+", ni or ""):
+            if nd != ni:
                 continue
-            sc = 0.0
-            if fam and family(it["desc"]) == fam:
-                sc = 0.96
-            if nd == ni:
-                sc = 1.0
-            elif ni in nd or nd in ni:
-                sc = max(sc, 0.86)
-            else:
-                stop = {"levy", "levies", "income", "other", "general", "expense", "expenses", "fee", "fees", "and", "the"}
-                a = {w for w in nd.split() if len(w) > 3 and w not in stop}
-                b = {w for w in ni.split() if len(w) > 3 and w not in stop}
-                if a and b:
-                    sc = max(sc, len(a & b) / max(len(a), len(b)))
-            if sc > 0.72 and sc > score:
+            sc = 1.0
+            if sc > score:
                 if src.get("actual") and it.get("actual"):
                     a1, a2 = abs(float(src["actual"])), abs(float(it.get("actual") or 0))
                     if a2 > 1 and max(a1, a2) / max(min(a1, a2), 1) > 15 and sc < 0.98:
@@ -4005,13 +4001,34 @@ def generate_excel(state: dict) -> BytesIO:
         path = Path(__file__).parent / "domus_logo_excel.png"
         if not path.exists():
             path = Path(__file__).parent / "domus_logo.jpeg"
+        placed_complex = False
+        raw_logo = state.get("complex_logo_bytes")
+        if raw_logo:
+            try:
+                from PIL import Image as PILImage
+                im = PILImage.open(BytesIO(raw_logo)).convert("RGBA")
+                im.thumbnail((168, 92), PILImage.Resampling.LANCZOS)
+                canvas = PILImage.new("RGB", (168, 92), (255, 255, 255))
+                canvas.paste(im, ((168 - im.size[0]) // 2, (92 - im.size[1]) // 2), im)
+                logo_path = Path("/tmp/domus_complex_logo.png")
+                canvas.save(logo_path, format="PNG")
+                cimg = XLImage(str(logo_path))
+                cimg.width, cimg.height = 168, 92
+                sheet.add_image(cimg, "A1")
+                placed_complex = True
+            except Exception:
+                placed_complex = False
         if path.exists():
             img = XLImage(str(path))
-            # 96 dpi file, sized to the artwork. A wrong dpi makes Excel show only a corner.
-            img.width = 300
-            img.height = 116
-            sheet.add_image(img, anchor)
-            sheet.row_dimensions[1].height = 96
+            if placed_complex:
+                img.width, img.height = 150, 58
+                sheet.add_image(img, "G1")
+            else:
+                # 96 dpi file, sized to the artwork. A wrong dpi makes Excel show only a corner.
+                img.width = 300
+                img.height = 116
+                sheet.add_image(img, anchor)
+            sheet.row_dimensions[1].height = 78 if placed_complex else 96
         name = (state.get("complex_name") or "").strip()
         year = (state.get("fin_year") or "").strip()
         foot = "Domus Property Management  /  Eiendomsbestuur"
@@ -4507,11 +4524,11 @@ def generate_excel(state: dict) -> BytesIO:
     bar("LEVY INCOME")
     hdr()
     levy_items = [it for it in (s.get("levy") or []) if family(it.get("desc") or "") != "reserve"]
-    a, b = write(levy_items, levy_tick="extra")
+    a, b = write(levy_items)
     inc_tot = tot("TOTAL LEVY INCOME", a, b)
     bar("OTHER INCOME")
     hdr()
-    a, b = write(list(s.get("other") or []), levy_tick=True, track_interest=True)
+    a, b = write(list(s.get("other") or []), track_interest=True)
     tot("TOTAL OTHER INCOME", a, b)
     bar("RECOVERY INCOME")
     hdr()
@@ -4668,7 +4685,12 @@ def generate_excel(state: dict) -> BytesIO:
         write_bucket["name"] = "projects"
         a, b = write(proj_items, in_levy=True)
         tot("TOTAL SPECIAL PROJECTS", a, b)
-    charged = [x for x in (s.get("fixed") or []) if float(x.get("yearly") or 0) > 0.5]
+    charged = [
+        x for x in (s.get("fixed") or [])
+        if float(x.get("yearly") or 0) > 0.5
+        and (x.get("claim_against") or "").strip()
+        and "insur" not in (x.get("desc") or "").lower()
+    ]
     if charged:
         bar("EQUAL CHARGES BILLED TO OWNERS (same rand each unit)")
         hdr()
@@ -4684,7 +4706,7 @@ def generate_excel(state: dict) -> BytesIO:
         if rec_refs:
             bits.append("+".join(rec_refs) if len(rec_refs) > 1 else rec_refs[0])
         if len(bits) == 2:
-            taken = f"MAX({bits[0]},{bits[1]})"
+            taken = f"IF(ABS(({bits[0]})-({bits[1]}))<0.5,{bits[0]},({bits[0]})+({bits[1]}))"
         elif bits:
             taken = bits[0]
         else:
@@ -4700,25 +4722,39 @@ def generate_excel(state: dict) -> BytesIO:
             levy_buckets[bucket].append(piece)
 
     # Ordinary = net municipal + each cost line that is not billed separately (estate / insurance / garden / CSOS)
-    muni_piece = f"F{net_muni}"
+    extra_off = []
+    named_muni = {norm(x.get("desc") or "") for x in (s.get("municipal") or [])}
+    muni_cost_names = {
+        norm(x.get("desc") or "")
+        for x in (s.get("municipal") or [])
+        if not is_muni_recovery(x.get("desc") or "", x.get("is_recovery"))
+    }
+    for it in s.get("recoveries_other") or []:
+        desc = it.get("desc") or ""
+        if norm(desc) in named_muni:
+            continue
+        if abs(float(it.get("yearly") or 0)) < 0.5:
+            continue
+        against = norm(it.get("claim_against") or "")
+        if is_muni_recovery(desc) or against in muni_cost_names or bool(against and re.search(r"electric|water|sewer|refuse|rates", against)):
+            rowno = named_rows.get(desc)
+            if rowno:
+                extra_off.append(f"N(F{rowno})")
+    for it in s.get("fixed") or []:
+        if abs(float(it.get("yearly") or 0)) < 0.5 or "insur" in (it.get("desc") or "").lower():
+            continue
+        against = norm(it.get("claim_against") or "")
+        if against and against in muni_cost_names:
+            rowno = named_rows.get(it.get("desc") or "")
+            if rowno:
+                extra_off.append(f"N(F{rowno})")
     if muni_from_rows:
-        muni_piece = f"MAX(0,F{net_muni}-(" + "+".join(f"F{n}" for n in muni_from_rows) + "))"
+        extra_off.extend(f"N(F{n})" for n in muni_from_rows)
+    muni_piece = f"F{net_muni}-(" + "+".join(extra_off) + ")" if extra_off else f"F{net_muni}"
     bits = muni_piece
     if levy_comp_rows:
         bits += "+" + "+".join(str(n) if isinstance(n, str) else f"F{n}" for n in levy_comp_rows)
-    cut = []
-    for it in list(s.get("other") or []) + list(s.get("levy") or []):
-        if not it.get("reduces_levy") or abs(float(it.get("yearly") or 0)) < 0.5:
-            continue
-        if goes_to_municipal(it) or goes_to_reserve(it, state):
-            continue
-        if not levy_line_can_reduce(it.get("desc") or ""):
-            continue
-        n = named_rows.get(it.get("desc") or "")
-        if n:
-            cut.append(f"F{n}")
-    if cut:
-        bits += "-" + "-".join(cut)
+    # Levy income and other income do not lower the ordinary levy.
     next_reserve_rows = [n for n in reserve_mark_rows if n not in reserve_already_rows]
     if next_reserve_rows:
         bits += f"-({yes_sum(next_reserve_rows)})"
@@ -4747,7 +4783,7 @@ def generate_excel(state: dict) -> BytesIO:
         r += 2
         bits += f"+F{claim_line}"
     bar("ORDINARY LEVY (what we charge)")
-    levy_words = "Ordinary levies = net municipal + expenditure + repairs + personnel + tax + special projects, minus income marked Yes, minus the rand funded by the reserve, minus fixed monthly charges the owners pay on the invoice. A recovery set to Budgeted yearly — total expenses comes off that expense total once. The expense lines stay the supplier bills. Special projects are work that must be done now. They are in the levy. They are not the reserve and not the 10-year plan. A special levy set to Municipal is already taken off the city bill."
+    levy_words = "Ordinary levy = net municipal + expenditure + repairs + personnel + tax + special projects, minus the rand funded by the reserve, minus a fixed charge whose Comes off names that cost. A municipal recovery comes off the city bill. It is not added as income. Other income does not change this levy. The reserve is its own line, split by PQ. CSOS is per unit. Neither is in this amount."
     if reserve_inside_levy(state):
         levy_words += " The agreed reserve on the RESERVE sheet is included in this levy. It is not a line under Levy Income."
     label = ws.cell(r, 2, "Ordinary levy")
@@ -4855,6 +4891,9 @@ def generate_excel(state: dict) -> BytesIO:
     ws.column_dimensions["E"].hidden = not bool(state.get("show_pct"))
     if state.get("show_pct"):
         ws.column_dimensions["E"].width = 12
+    ws.column_dimensions["C"].hidden = not bool(state.get("show_gl_col", True))
+    ws.column_dimensions["G"].hidden = not bool(state.get("show_monthly", True))
+    ws.column_dimensions["H"].hidden = not bool(state.get("show_notes", True))
 
     pq = wb.create_sheet("PQ")
     pq["A2"] = "PQ / LEVY SCHEDULE" + (("  ·  " + (state.get("complex_name") or "")) if state.get("complex_name") else "")
@@ -5706,6 +5745,9 @@ def generate_excel(state: dict) -> BytesIO:
         "muni_paid_by_reserve": municipal_paid_by_reserve(state),
         "show_pct": bool(state.get("show_pct")),
         "show_levy_pct": bool(state.get("show_levy_pct")),
+        "show_gl_col": bool(state.get("show_gl_col", True)),
+        "show_monthly": bool(state.get("show_monthly", True)),
+        "show_notes": bool(state.get("show_notes", True)),
     }
     blob = json.dumps(payload, ensure_ascii=False)
     # Excel cell cap is 32767; split across rows if needed.
@@ -6403,6 +6445,9 @@ def init():
     ss.setdefault("estate_split", "equal")
     ss.setdefault("show_pct", False)
     ss.setdefault("show_levy_pct", False)
+    ss.setdefault("show_gl_col", True)
+    ss.setdefault("show_monthly", True)
+    ss.setdefault("show_notes", True)
     ss.setdefault("muni_paid_by_reserve", 0.0)
 
 
@@ -6540,18 +6585,23 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
         items = [it for it in items if family(it.get("desc") or "") != "reserve"]
     claim_map = claims_against(st.session_state) if key in ("expenditure", "rm") else None
     cost_names = ["— none —", TOTAL_EXPENSE_CLAIM]
-    if claims:
-        for sec in ("expenditure", "rm"):
+    want_claims = claims or key == "fixed"
+    if want_claims:
+        for sec in ("expenditure", "rm", "municipal", "personnel"):
             for it in st.session_state.sections.get(sec) or []:
                 name = (it.get("desc") or "").strip()
-                if name and name not in cost_names:
-                    cost_names.append(name)
+                if not name or name in cost_names:
+                    continue
+                if is_muni_recovery(name, it.get("is_recovery")):
+                    continue
+                cost_names.append(name)
         for it in items:
             name = (it.get("claim_against") or "").strip()
             if name and name not in cost_names:
                 cost_names.append(name)
-    df = items_to_df(items, rm, recover, income=income, claims=claims, claim_map=claim_map, reserve_tick=reserve_tick, show_gl=reorder, move=move, plan=plan, goes=(key == "levy"))
-    if reorder:
+    show_gl = bool(reorder or key in ("levy", "other", "recoveries_other", "fixed"))
+    df = items_to_df(items, rm, recover, income=income and key not in ("levy", "other"), claims=want_claims, claim_map=claim_map, reserve_tick=reserve_tick, show_gl=show_gl, move=move, plan=plan, goes=False)
+    if show_gl:
         c1, c2 = st.columns(2)
         sort_name = c1.button("A to Z", key=f"sort_name_{key}")
         sort_gl = c2.button("By GL code", key=f"sort_gl_{key}")
@@ -6567,7 +6617,7 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
         key=f"grid_{key}_{nonce}",
         column_config={
                 "Description": st.column_config.TextColumn("Description", width="medium"),
-                "GL code": st.column_config.TextColumn("GL code", width="small", help="From WeConnectU, or type it. Used only to sort."),
+                "GL code": st.column_config.TextColumn("GL code", width="small", help="The same code as the financial statement and WeConnectU."),
                 "Actual": st.column_config.NumberColumn("Actual", format="%.2f"),
                 "% Increase": st.column_config.NumberColumn(
                     "% Increase",
@@ -6614,7 +6664,7 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
                 "Comes off this cost": st.column_config.SelectboxColumn(
                     "Comes off this cost",
                     options=cost_names,
-                    help="Pick Garden Services, the insurance repair, or the legal expense. The Budgeted yearly comes out of the levy once. It is not added again.",
+                    help="Pick the cost this comes off. Blank is not used. A recovery and a fixed charge can come off the same bill, once each. Do not put insurance here.",
                 ),
                 "Funded by reserve": st.column_config.NumberColumn(
                     "Funded by reserve",
@@ -6710,12 +6760,7 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
             f"Net in the levy = {money(g - rec)}. Do not add the recovered lines on top of the city bill."
         )
     elif key == "other":
-        used = [r for r in st.session_state.sections.get("other") or [] if r.get("reduces_levy") and float(r.get("yearly") or 0) > 0.5]
-        if used:
-            names = ", ".join(r.get("desc") or "" for r in used)
-            st.caption(f"Lowering the levy by {money(income_used(st.session_state))}: {names}. Unticked income stays on the sheet and does not change the levy.")
-        else:
-            st.caption("Nothing is ticked, so other income does not change the levy. Tick a line only for this complex.")
+        st.caption("Other income is shown. It does not lower the ordinary levy, and it is not part of the surplus.")
     elif key == "recoveries_other":
         linked = [r for r in st.session_state.sections.get("recoveries_other") or [] if (r.get("claim_against") or "").strip() and (float(r.get("yearly") or 0) > 0.5 or float(r.get("actual") or 0) > 0.5)]
         if linked:
@@ -6734,20 +6779,27 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
                 bits.append(bit)
             st.caption(" · ".join(bits))
         else:
-            st.caption("Pick the cost each recovery pays, then Save. Actual comes off this year. The fixed monthly charge, not this recovery, is what comes out of the new levy.")
+            st.caption("Pick Comes off, then Save. A municipal recovery comes off the city bill and is not added as income. If Comes off is blank, the amount is not used.")
     elif key == "fixed":
-        left = []
-        for sec in ("expenditure", "rm", "personnel"):
-            for it in st.session_state.sections.get(sec) or []:
-                if skip_from_ordinary(it, st.session_state):
-                    continue
-                cover = fixed_cover(st.session_state, it.get("desc") or "")
-                if cover > 0.5:
-                    left.append(f"{it.get('desc')} {money(min(cover, cost_for_levy(st.session_state, it)))}")
-        if left:
-            st.caption("Left out of the ordinary levy: " + "; ".join(left) + ". The cost stays on its line. Each owner pays the same rand on the PQ.")
+        missing = [
+            (r.get("desc") or "a line")
+            for r in st.session_state.sections.get("fixed") or []
+            if float(r.get("yearly") or 0) > 0.5 and not (r.get("claim_against") or "").strip()
+        ]
+        if missing:
+            st.warning("Comes off is blank, so these are not used: " + ", ".join(missing) + ". Pick the cost, then Save.")
+        used = {}
+        for r in st.session_state.sections.get("fixed") or []:
+            if float(r.get("yearly") or 0) < 0.5:
+                continue
+            against = (r.get("claim_against") or "").strip()
+            if not against or "insur" in (r.get("desc") or "").lower():
+                continue
+            used[against] = used.get(against, 0.0) + float(r.get("yearly") or 0)
+        if used:
+            st.caption("Comes off these costs, so that rand is not in the ordinary levy again: " + "; ".join(f"{name} {money(amt)}" for name, amt in used.items()) + ".")
         else:
-            st.caption("Type the yearly total for the whole complex. Name it like the cost (Garden Services, Refuse). That amount is left out of the levy. Each owner pays total ÷ 12 ÷ units.")
+            st.caption("Pick Comes off, then Save. A blank line is not used. Do not put insurance here. Insurance is chosen once, on the left.")
     else:
         if key in ("expenditure", "rm", "personnel", "tax", "projects"):
             off_bits = []
@@ -6879,10 +6931,10 @@ def local_box_help(key: str, state) -> str:
         return bits
     if key == "bill":
         return (
-            "**Extra line on the owner invoice** — owners see Levies and Reserve as two amounts. "
+            "**Extra line, split by each unit's PQ** — a bigger unit pays more. "
             "The reserve is not inside the ordinary levy.\n\n"
-            "**Added into the ordinary levy** — owners pay one levy. The PQ still shows the two parts. "
-            "It is not a second line under Levy Income."
+            "**Same amount for every unit** — every home pays the same rand. "
+            "The reserve is still not inside the ordinary levy."
         )
     if key == "plan":
         return (
@@ -8305,6 +8357,10 @@ def show_pr_notes(state: dict) -> None:
 
 def main():
     init()
+    st.session_state.auto_csos = True
+    st.session_state.levy_approve_mode = "costs"
+    if st.session_state.get("reserve_bill") not in ("pq", "equal"):
+        st.session_state.reserve_bill = "pq"
     st.session_state.has_master_hoa = False
     apply_falcon_view_notes(st.session_state)
     pending = st.session_state.pop("_pending_insurance_bill", None)
@@ -8398,56 +8454,106 @@ def main():
     if insurance_on_pq(st.session_state) is False and insurance_expense_amount(st.session_state) > 1:
         st.info(
             "Insurance is inside ordinary levies. If owners pay it as its own line on the invoice, "
-            "choose **Extra on the owner invoice**."
+            "choose Extra on the owner invoice on the left."
         )
-
-    with st.expander("Why is the levy this amount? (plain English)", expanded=True):
-        st.write(
-            "**Ordinary levies (Budgeted yearly)** is the money owners must put in to cover this year’s costs. "
-            "It is **not** last year’s levy plus a %."
-        )
-        st.write(
-            "**Ordinary = net municipal + expenditure + R&M + personnel + tax − income you ticked** "
-            "(and the 10-year projects only if that box is ticked)."
-        )
-        st.write(
-            "**Left out of ordinary:** estate pass-through, CSOS (own PQ column), "
-            "insurance when it is extra on the invoice, and a fixed monthly charge "
-            "(garden, refuse and the like). The cost stays on Expenditure. "
-            "Only the amount owners pay on the invoice is left out. Garden repairs stay in the levy."
-        )
-        for label, amt in levy_pieces(st.session_state):
-            if amt or "Special" not in label:
-                st.write(f"- {label}: **{money(amt)}**")
-        st.write(f"- **What the costs need: {money(ord_amt)}** for the year ({money(ord_amt / 12)} a month).")
-        left_bits = []
-        for sec in ("expenditure", "rm", "personnel", "tax"):
-            for it in s.get(sec) or []:
-                full = cost_for_levy(st.session_state, it)
-                kept = line_in_levy(st.session_state, it)
-                if full - kept > 0.5:
-                    left_bits.append(f"{it.get('desc')} {money(full - kept)}")
-        if left_bits:
-            st.write("**Not in the levy** (still on the books): " + "; ".join(left_bits) + ".")
-        if abs(ord_amt - approved) > 1:
-            st.write(
-                f"- **What the meeting approves: {money(approved)}** "
-                f"({money(approved / 12)} a month). "
-                f"Gap **{money(ord_amt - approved)}**. "
-                "A gap above zero means a cost must come down, or the reserve covers it."
-            )
-        flags = odd_budget_lines(st.session_state)
-        if flags:
-            st.warning("These lines are making the levy jump. Fix them on the tabs, then Save — you do not need to start over.")
-            for f in flags:
-                st.write(f"- {f}")
 
     with st.sidebar:
+        with st.expander("How it works", expanded=False):
+            st.markdown("""**Save a section after you change it.** Nothing is kept until Save. Opening this note does not change a figure.
+
+### Left side, top to bottom
+1. **Keep your work.** Download the Excel, then Restore it here. The file comes back as it was saved. Lines are not added or removed. A breakdown stays under its main line and is not added again.
+2. **Complex name.**
+3. **Complex logo**, if there is one. It sits on the left of the Excel. Domus stays on the right. Restore does not keep the picture, so upload it again.
+4. **Financial year**, for example 01-03-2026 / 28-02-2027.
+5. **Annual financial statement**, for the line names.
+6. **WeConnectU Actual vs Budget**, for last year's rands. Click Load Excel.
+7. **PQs and ratios.** Levies use the Ratio column. The reserve uses the PQ column. Both should add to 1. If the file has only one column, both use it, and the message says so. If every unit pays the same, type the number of units.
+8. **Current ordinary levy** for all units, one month. Not last year's levy divided by 12. If the Actual column is only part of a year, set the months. 12 means a full year.
+9. **Insurance.** Choose once. Inside the ordinary levy, or extra on the owner invoice. Do not type it again under fixed charges. If it is extra, it is its own line, split by the ratio, and it is not in the ordinary levy.
+10. **Reserve actual vs budget**, only if this complex has that file.
+11. **Reserve bank opening balance**, the first day of the actual year. Not today's balance.
+12. **Collected in the actual year**, what owners paid into the reserve.
+13. **How owners pay the reserve.** An extra line split by each unit's PQ, or the same amount for every unit. It is never inside the ordinary levy.
+14. **10-year plan.** Upload or paste it here. Check the grid on the 10-year plan tab, then Save.
+
+### Why the levy is this amount
+Ordinary levy only. The percentage is (this year minus last year) divided by last year. The rand sets the %. The % does not set the rand.
+The reserve is on the PQ. CSOS is worked out per unit. A boat levy, or any other levy, is income. None of those is in this %.
+
+### Income
+Levy income does not lower the ordinary levy. Another levy keeps its own %.
+Other income is shown. It does not lower the ordinary levy, and it is not in the surplus.
+A municipal recovery is typed under Recovery income, with a GL code and Comes off. It comes off the city bill. It is not added as income.
+A fixed charge is a set monthly amount. Pick Comes off. If that is blank, the amount is not used. The supplier bill stays. Only the part owners are not already paying goes into the ordinary levy.
+CSOS is always calculated. There is no tick. It is 2% of (that unit's monthly admin levy minus R500), maximum R40 a month. The admin levy is that unit's share of the ordinary levy by ratio.
+The meeting choice is not on this tab. The levy on the screen is what the costs need. Use After the meeting when the meeting chooses something else.
+
+### The other tabs
+Municipal, expenditure, repairs, personnel, tax and special projects: type the amounts, then Save.
+Type a GL code where the column is shown. The Excel uses the same code.
+A breakdown adds up to the main line. The parts are not added again.
+The reserve contribution, the interest and the jobs stay on the Reserve fund tab.
+On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns. Then Build Excel file.
+""")
+
+        st.header("Keep your work")
+        st.caption("Download Excel, then Restore it here. The file comes back as it was saved. Lines are not added or removed. A breakdown stays a breakdown and is not added into the main line again. Upload the logo again after a restore.")
+        rest = st.file_uploader("Restore this app’s Excel", type=["xlsx", "xlsm"], key="restore_xlsx")
+        if rest and st.button("Restore my budget"):
+            try:
+                data = restore_from_app_excel(rest)
+                st.session_state.sections = data["sections"]
+                if data.get("complex_name"):
+                    st.session_state.complex_name = data["complex_name"]
+                if data.get("fin_year"):
+                    st.session_state.fin_year = data["fin_year"]
+                if data.get("pq"):
+                    st.session_state.pq = data["pq"]
+                if data.get("ymp"):
+                    st.session_state.ymp = data["ymp"]
+                st.session_state.plan_base = data.get("plan_base")
+                if st.session_state.plan_base != PLAN_BASE:
+                    st.session_state.plan_base = None
+                straighten_plan(st.session_state)
+                for k in (
+                    "has_master_hoa", "insurance_mode", "insurance_bill_yearly", "auto_csos",
+                    "reserve_mode", "reserve_pct", "reserve_amount", "reserve_balance", "reserve_paid_over_actual", "reserve_paid_over_budget", "reserve_bill", "scheme_type", "special_in_ordinary",
+                    "current_monthly_levy", "actual_months", "tax_auto",
+                    "levy_approve_mode", "levy_approved_pct", "levy_approved_amount",
+                    "deck_copy", "facilities", "muni_paid_by_reserve",
+                    "show_pct", "show_levy_pct", "show_gl_col", "show_monthly", "show_notes",
+                ):
+                    if k in data and data[k] is not None:
+                        st.session_state[k] = data[k]
+                apply_levy_lines(st.session_state)
+                n_lines = sum(len(v) for v in st.session_state.sections.values())
+                st.session_state.msg = f"Budget restored ({n_lines} lines). Nothing was started over."
+                st.rerun()
+            except Exception as e:
+                st.error(f"Could not restore: {e}")
+
+
         st.header("Complex")
         st.session_state.complex_name = st.text_input("Complex name", st.session_state.complex_name)
         box_help("name")
+        logo_file = st.file_uploader(
+            "Complex logo, if you have one",
+            type=["png", "jpg", "jpeg"],
+            key="complex_logo_file",
+        )
+        if logo_file is not None:
+            st.session_state.complex_logo_bytes = logo_file.getvalue()
+            st.session_state.complex_logo_name = logo_file.name
+        if st.session_state.get("complex_logo_bytes"):
+            st.caption("On the Excel the logo sits on the left. Domus stays on the right.")
+            if st.button("Remove logo"):
+                st.session_state.complex_logo_bytes = None
+                st.session_state.complex_logo_name = ""
+                st.rerun()
         st.session_state.fin_year = st.text_input("Financial year", st.session_state.fin_year)
         box_help("year")
+
         st.header("Load last year")
         st.caption(
             "1. Financial statement PDF — line names. "
@@ -8545,41 +8651,6 @@ def main():
                 st.session_state.msg = f"{len(records)} units. Each pays the same. Ratios add to 1."
                 st.rerun()
 
-        st.header("Keep your work")
-        st.caption("Do not click Start over. Download Excel, then Restore it here. New downloads restore 100% (the file keeps a hidden copy of your numbers).")
-        rest = st.file_uploader("Restore this app’s Excel", type=["xlsx", "xlsm"], key="restore_xlsx")
-        if rest and st.button("Restore my budget"):
-            try:
-                data = restore_from_app_excel(rest)
-                st.session_state.sections = data["sections"]
-                if data.get("complex_name"):
-                    st.session_state.complex_name = data["complex_name"]
-                if data.get("fin_year"):
-                    st.session_state.fin_year = data["fin_year"]
-                if data.get("pq"):
-                    st.session_state.pq = data["pq"]
-                if data.get("ymp"):
-                    st.session_state.ymp = data["ymp"]
-                st.session_state.plan_base = data.get("plan_base")
-                if st.session_state.plan_base != PLAN_BASE:
-                    st.session_state.plan_base = None
-                straighten_plan(st.session_state)
-                for k in (
-                    "has_master_hoa", "insurance_mode", "insurance_bill_yearly", "auto_csos",
-                    "reserve_mode", "reserve_pct", "reserve_amount", "reserve_balance", "reserve_paid_over_actual", "reserve_paid_over_budget", "reserve_bill", "scheme_type", "special_in_ordinary",
-                    "current_monthly_levy", "actual_months", "tax_auto",
-                    "levy_approve_mode", "levy_approved_pct", "levy_approved_amount",
-                    "deck_copy", "facilities", "muni_paid_by_reserve",
-                    "show_pct", "show_levy_pct",
-                ):
-                    if k in data and data[k] is not None:
-                        st.session_state[k] = data[k]
-                apply_levy_lines(st.session_state)
-                n_lines = sum(len(v) for v in st.session_state.sections.values())
-                st.session_state.msg = f"Budget restored ({n_lines} lines). Nothing was started over."
-                st.rerun()
-            except Exception as e:
-                st.error(f"Could not restore: {e}")
 
         st.header("What owners pay now")
         st.session_state.current_monthly_levy = st.number_input(
@@ -8595,10 +8666,157 @@ def main():
             min_value=1,
             max_value=12,
             value=int(st.session_state.actual_months),
-            help="12 = a full year. If WeConnectU is only 6 months, put 6 and we scale up for the %.",
+            help="12 means a full year. If the Actual column is only part of a year, put the months. The screen stretches it. Do not stretch unless you mean to.",
         )
         box_help("months")
-        st.caption("The reserve fund is on the **Reserve fund** tab, not here.")
+
+        st.header("Insurance")
+        st.caption("Choose this once. Do not type it again under fixed charges.")
+        st.session_state.insurance_mode = st.radio(
+            "Insurance — how do owners pay it?",
+            ["levy", "pq"],
+            format_func=lambda x: (
+                "Inside the ordinary levy (no extra column on the invoice)"
+                if x == "levy"
+                else "Extra on the owner invoice (its own column)"
+            ),
+            index=0 if st.session_state.get("insurance_mode") != "pq" else 1,
+            help="Extra = we recover the premium from owners. It is NOT in ordinary levies. Part of levy = insurance expense stays in the admin levy.",
+        )
+        if st.session_state.insurance_mode == "pq":
+            prem = insurance_expense_amount(st.session_state)
+            last_rec = 0.0
+            for r in st.session_state.sections.get("levy") or []:
+                if family(r["desc"]) == "ins_bill" or re.search(r"insurance recovered|levy\s*[-–]\s*insurance", r["desc"], re.I):
+                    last_rec = float(r.get("actual") or 0)
+                    break
+            if "insurance_bill_yearly" not in st.session_state:
+                st.session_state.insurance_bill_yearly = 0.0
+            st.number_input(
+                "Insurance billed to owners this year (0 = use the premium)",
+                min_value=0.0,
+                step=100.0,
+                key="insurance_bill_yearly",
+                help="This is the PQ column. It is not a line under Levies.",
+            )
+            bill = insurance_bill_amount(st.session_state)
+            st.caption(
+                f"PQ Insurance column = {money(bill)} a year ({money(bill/12)} / month for the complex). "
+                f"Insurance expense {money(prem)} is left out of ordinary levies."
+            )
+            if last_rec and prem and last_rec + 1 < prem:
+                st.warning(
+                    f"Last year owners were billed {money(last_rec)} but the premium was {money(prem)}. "
+                    f"That is why recovery looks too small. This year we bill {money(bill)} on the PQ."
+                )
+
+        st.header("Reserve fund")
+        st.caption("Upload this only if the complex has a reserve actual-vs-budget file. Expenditure is not changed.")
+        st.markdown("**Reserve actual vs budget**")
+        st.caption(
+            "Upload the WeConnectU Actual vs Budget file when it has the reserve or 10-year section. "
+            "This fills Budgeted and Spent on the Reserve fund tab. Expenditure is not changed."
+        )
+        reserve_wcu = st.file_uploader(
+            "Reserve actual vs budget (Excel)",
+            type=["xlsx", "xls", "xlsm"],
+            key="reserve_actual_xlsx",
+        )
+        if reserve_wcu is not None and st.button("Load into reserve jobs", key="load_reserve_actuals"):
+            try:
+                rows = extract_wcu(reserve_wcu)
+                n_res = apply_reserve_actuals(st.session_state, rows)
+                st.session_state["_nonce_reserve_jobs"] = int(st.session_state.get("_nonce_reserve_jobs") or 0) + 1
+                if n_res:
+                    st.session_state.msg = (
+                        f"Loaded {n_res} reserve jobs. Budgeted and Spent are on this tab. Expenditure was not changed."
+                    )
+                else:
+                    st.session_state.msg = (
+                        "No reserve or 10-year lines were found in that file. "
+                        "The job names need to match the plan, or the file needs a 10-year heading."
+                    )
+                st.rerun()
+            except Exception as e:
+                st.error(f"Could not read that file: {e}")
+
+        st.session_state.reserve_balance = st.number_input(
+            "Reserve fund bank opening balance (start of the actual year)",
+            value=float(st.session_state.get("reserve_balance") or 0),
+            min_value=0.0,
+            step=1000.0,
+            help="The reserve bank balance on the first day of the year in the Actual column. Not the year-end closing, and not the balance today. Example: Actual is 2025/2026, so type the balance on the first day of 2025/2026. Interest earned during that year is the next block. Do not put it in this box.",
+        )
+        box_help("balance")
+        reserve_line = next((r for r in (st.session_state.sections.get("levy") or []) if family(r.get("desc") or "") == "reserve"), None)
+        if reserve_line is not None:
+            reserve_line["actual"] = st.number_input(
+                "Collected in the actual year",
+                value=float(reserve_line.get("actual") or 0),
+                min_value=0.0,
+                step=1000.0,
+                help="What owners paid into the reserve last year. Not the bank balance.",
+            )
+
+        bill_now = st.session_state.get("reserve_bill") or "pq"
+        if bill_now not in ("pq", "equal"):
+            bill_now = "pq"
+        st.session_state.reserve_bill = st.radio(
+            "How do owners pay the reserve?",
+            ["pq", "equal"],
+            index=["pq", "equal"].index(bill_now),
+            format_func=lambda x: {
+                "pq": "Extra line, split by each unit's PQ",
+                "equal": "Same amount for every unit",
+            }[x],
+        )
+        box_help("bill")
+        st.caption("The reserve is never inside the ordinary levy.")
+
+        st.header("10-year maintenance plan")
+        ymp_up = st.file_uploader("Upload 10-year plan Excel (or last year’s budget workbook)", type=["xlsx", "xls"], key="ymp_xlsx")
+        if ymp_up and st.button("Load 10-year plan"):
+            try:
+                xl = pd.ExcelFile(ymp_up)
+                named = [n for n in xl.sheet_names if re.search(r"ymp|10\s*year|ten\s*year|maintenance", n, re.I)]
+                parsed = []
+                for sheet in (named or xl.sheet_names):
+                    trial = parse_ymp_sheet(pd.read_excel(xl, sheet_name=sheet, header=None), plan_start_year(st.session_state))
+                    if len(trial) > len(parsed):
+                        parsed = trial
+                if parsed:
+                    st.session_state.ymp = [p for p in parsed if (p.get("desc") or "").strip()]
+                    n = replace_plan(st.session_state, st.session_state.ymp)
+                    st.session_state["ymp_nonce"] = int(st.session_state.get("ymp_nonce") or 0) + 1
+                    st.success(f"Replaced the old plan. {len(st.session_state.ymp)} projects. Anything that was not in this file has been removed.")
+                    st.rerun()
+                else:
+                    st.error("Could not find the year headings 2025, 2026, 2027 on that sheet.")
+            except Exception as e:
+                st.error(f"Could not read 10-year plan: {e}")
+        paste = st.text_area("Paste the new plan here. This replaces the old plan.", height=160, key="ymp_paste")
+        if st.button("Paste into plan") and paste.strip():
+            if not re.search(r"20[2-4]\d", paste):
+                st.error(
+                    "That paste has no year headings, so the columns cannot be read. "
+                    "In Excel, start the copy on the row that says 2025  2026  2027, and copy down to the last project. "
+                    "Do not copy only the bottom of the sheet. Do not copy the total row."
+                )
+            else:
+                parsed = parse_ymp_paste(paste, plan_start_year(st.session_state))
+                good = [p for p in parsed if (p.get("desc") or "").strip()]
+                if good:
+                    n = replace_plan(st.session_state, good)
+                    st.session_state["ymp_nonce"] = int(st.session_state.get("ymp_nonce") or 0) + 1
+                    st.success(f"Replaced the old plan with {len(good)} projects. The old projects are gone.")
+                    st.rerun()
+                else:
+                    st.error(
+                        "The year headings were there, but no project amounts were found. "
+                        "Copy from the 2025  2026  2027 row down to the last project, and keep the empty cells."
+                    )
+
+        st.divider()
         st.caption("This wipes the screen. Download Excel first if you still need the numbers.")
         if st.button("Erase everything"):
             for k in list(st.session_state.keys()):
@@ -8609,125 +8827,12 @@ def main():
         st.success(st.session_state.msg)
 
     tabs = st.tabs([
-        "How it works", "Why the levy is this amount", "Income", "Municipal", "Expenditure",
+        "Why the levy is this amount", "Income", "Municipal", "Expenditure",
         "Repair & Maintenance", "Personnel", "Tax", "Special projects", "Reserve fund",
         "10-year plan", "PQ / Levies", "Notes for the PR", "Download", "After the meeting",
     ])
 
     with tabs[0]:
-        st.subheader("How to use this budget")
-        st.markdown(
-            """
-**Save this section** after every tab you change. Nothing is kept until Save. This page does not change a figure.
-
-### Sidebar
-1. Type the **complex name**.
-2. Type the **financial year**, for example 01-01-2027 / 31-12-2027.
-3. Load the financial statement PDF for the line names.
-4. Load the WeConnectU Excel for last year’s rands. Click **Load Excel**.
-5. Load the unit file and click **Load PQs**. The ratios must add up to about 1. If the PQ column is empty, or every unit pays the same, each home gets an equal share. You can also type the number of units and click **All units pay the same**.
-6. If the Actual column is only part of a year, set **Months covered**. 12 means a full year. Do not stretch unless you mean to.
-7. **Current ordinary levy — all units, one month** is what owners pay now. Add one month of ordinary levy for every unit. Do not type last year’s levy divided by 12.
-
-### Income
-1. Choose how owners pay insurance. **Inside the ordinary levy** keeps the premium in the levy. **Extra on the owner invoice** gives it its own column. The premium stays on Expenditure either way.
-2. On **Levy income**, check Ordinary Levies, CSOS, and any other levy such as a boathouse. Another levy has its own %. It does not have to match the ordinary levy.
-3. On **Other income**, tick **Lower the levies** only when that money pays the running costs. Do not tick interest or penalties unless you are sure the money will come in.
-4. Name the reserve bank **Interest received — Reserve account**. Name the everyday bank **Interest received — Main account**. Only the reserve account goes to the reserve. Interest on arrears is neither.
-5. On **Recovery income**, pick the cost the money pays. A claim that is not split by job uses **Budgeted yearly — total expenses**. If Budgeted yearly is 0, the Actual received comes off the levy once. Do not also put that payout on the repair line.
-6. **Fixed monthly charges** are the same rand for every unit, such as a garden contract. That amount comes out of the ordinary levy. The cost line stays.
-7. Under **Meeting decision**, choose what owners are charged. The cost lines do not change here.
-   - **What the costs need** — the levy is the bills added up.
-   - **Same as last year’s ordinary levy** — no increase. Type nothing else.
-   - **A % on last year’s levies** — type 10 for last year plus 10%.
-   - **A rand amount for the year** — type the total levy, not the increase.
-8. Click **Save this section**.
-
-### Municipal
-1. Type each city bill as a positive rand: electricity, water, refuse, rates.
-2. Type what owners pay back as a positive rand on the **Less: recovered** line. Do not type a minus.
-3. The levy gets the city bill minus what was recovered. If owners paid back more than the bill, the extra comes off the levy.
-4. If the reserve already paid part of the city bill, type that rand in **Already paid by the reserve**. It comes off this year only.
-5. Click **Save this section**.
-
-### Expenditure
-1. Type **Budgeted yearly** for each running cost. Press Enter, then **Save this section**.
-2. A % in the app sets the yearly amount. A yearly amount sets the %. On the Excel sheet, type the rand, not the %.
-3. **Cost recoveries** come off that bill. **Funded by reserve** moves that rand to the reserve. Leave it at 0 if the levy pays the line.
-4. A breakdown: pick the main account, type the parts, and **Save breakdown**. The parts add up to the main line. They are not added again.
-5. **Move to** sends a line to the right section when WeConnectU filed it in the wrong place.
-
-### Repair & Maintenance
-1. Type **Budgeted yearly** for each repair. Do not type the budget in the % column. 60,000 in the % column means 60,000%, not R60,000.
-2. **Insurance payout** is only what the insurer pays toward that job.
-3. Use a breakdown the same way as Expenditure.
-4. Click **Save this section**.
-
-### Personnel
-1. Type salaries, casuals, PAYE / UIF and bonuses.
-2. **Funded by reserve** only if the reserve pays that line.
-3. Click **Save this section**.
-
-### Tax
-1. Leave **Calculate the tax from other income** on when interest or rent is budgeted. The first R50,000 is free. The rest is 27%. Levies are not taxed.
-2. Untick it when the income is not budgeted but the tax still is. Type the tax, then use that amount.
-3. Tax already paid by the reserve, with no budget next year, comes off the actual year on the reserve sheet. It does not change the new levy.
-
-### Special projects
-1. Use this only for a job that must be done now. It is inside the ordinary levy. It is not the reserve and not the 10-year plan.
-2. Type the name and **Budgeted yearly**. A blank row is there so the meeting can add a job. Zero does not change the levy.
-3. Do not put the same job here and on the 10-year plan. Owners would pay it twice.
-4. Click **Save this section**.
-
-### Reserve fund
-1. **Opening balance** is the reserve bank on the first day of the Actual year. Not today’s balance, and not the contribution.
-2. **Collected last year** is what owners paid into the reserve.
-3. If more was moved into the reserve than owners paid, type it under **Paid over, more than collected**. It is not a levy. It does not change what owners are charged. The actual year is money already moved. The budget year is money you still plan to move.
-4. Type interest earned, and the interest you expect next year. The reserve account only.
-5. Choose this year’s contribution:
-   - **Own amount** — type the rand.
-   - **A % on last year’s Reserve Fund** — type 10 for last year’s contribution plus 10%. It is not 10% of that amount.
-   - **100% of this year’s Repairs and Maintenance**.
-6. Choose how owners pay it. An extra line on the invoice is the usual choice. **Added into the ordinary levy** puts it inside the one levy. The PQ still shows both parts.
-7. Leave **Pay the 10-year projects from the ordinary levy** off. The reserve pays those jobs.
-8. On the jobs list, **Budgeted** and **Spent** are the year before the year on the left. The next column is the budget year. The closing uses Spent. Click **Save reserve jobs**.
-
-### 10-year plan
-1. The year on the left is the budget year. The spend is the year before it. For 01-07-2026 / 30-06-2027, the budget column is 2026/2027 and the spend is 2025/2026.
-2. A July to June complex shows 2025/2026, 2026/2027. A January to December complex shows 2026, 2027.
-3. Type the project, the year and the amount, or paste the plan. Click **Save 10-year plan**. That writes those two years onto the Reserve fund tab.
-4. A row you delete stays deleted. Later years stay on this tab.
-
-### PQ / Levies
-1. Load the unit file here or in the sidebar. If the PQ column is 0, the app uses Ratio 1.
-2. Check that the ratios add up to about 1.
-3. Nothing on the PQ sheet is typed. It follows the agreed levy and the agreed reserve.
-4. **Levy change** is the ordinary levy only. **Reserve change** is the reserve only. They are not added into one %.
-
-### Notes for the PR
-1. Open this tab after the numbers are saved.
-2. Read it in the same order as the workbook: budget, reserve, then what each unit pays.
-3. Download the presentation from the Download tab if you want the slides.
-
-### Download
-1. Tick **Include the % column** only when this complex wants a % on each line.
-2. Tick **Show the ordinary levy increase %** only when that % should sit above the meeting block. The reserve % is on the reserve sheet, not on the same page.
-3. Tick **Actuals are estimates** only when the Actual column is not a full year.
-4. Click **Build Excel file**, then **Download budget Excel**.
-5. Yellow cells are the only ones the meeting types. White cells are locked. The password is **domus**.
-6. To bring their file back, use **Restore my budget** on the left. Do not use **Erase everything** unless you mean to wipe the screen.
-
-### After the meeting
-1. Finish the budget on the other tabs first. This tab does not change them.
-2. Use the budget on the screen, or upload an Excel this app downloaded.
-3. Type what the meeting agreed: the costs, no increase, a %, or a rand amount.
-4. Read the three figures: last year, what the costs need, and the levy on the copy.
-5. Only **Repairs and Maintenance** moves, up or down, so the levy matches the decision. The other costs stay.
-6. Click **Build the WeConnectU copy**, then download it. The first sheet is the list to type into WeConnectU.
-            """
-        )
-
-    with tabs[1]:
         st.subheader("Why the levy is this amount")
         st.caption(
             "Ordinary levy only. The reserve fund is split by PQ and is not in this table. "
@@ -8772,137 +8877,21 @@ def main():
         c3.metric("Increase %", f"{_pct * 100:.1f}%")
         st.caption("The percentage is (this year − last year) ÷ last year. It follows the rand. It does not set the rand.")
 
-    with tabs[2]:
+    with tabs[1]:
         st.info("Ordinary levies update when you save the cost sections. The reserve contribution is on the Reserve fund tab. It is not a row in this list.")
-        st.session_state.insurance_mode = st.radio(
-            "Insurance — how do owners pay it?",
-            ["levy", "pq"],
-            format_func=lambda x: (
-                "Inside the ordinary levy (no extra column on the invoice)"
-                if x == "levy"
-                else "Extra on the owner invoice (its own column)"
-            ),
-            index=0 if st.session_state.get("insurance_mode") != "pq" else 1,
-            help="Extra = we recover the premium from owners. It is NOT in ordinary levies. Part of levy = insurance expense stays in the admin levy.",
-        )
-        if st.session_state.insurance_mode == "pq":
-            prem = insurance_expense_amount(st.session_state)
-            last_rec = 0.0
-            for r in st.session_state.sections.get("levy") or []:
-                if family(r["desc"]) == "ins_bill" or re.search(r"insurance recovered|levy\s*[-–]\s*insurance", r["desc"], re.I):
-                    last_rec = float(r.get("actual") or 0)
-                    break
-            if "insurance_bill_yearly" not in st.session_state:
-                st.session_state.insurance_bill_yearly = 0.0
-            st.number_input(
-                "Insurance billed to owners this year (0 = use the premium)",
-                min_value=0.0,
-                step=100.0,
-                key="insurance_bill_yearly",
-                help="This is the PQ column. It is not a line under Levies.",
-            )
-            bill = insurance_bill_amount(st.session_state)
-            st.caption(
-                f"PQ Insurance column = {money(bill)} a year ({money(bill/12)} / month for the complex). "
-                f"Insurance expense {money(prem)} is left out of ordinary levies."
-            )
-            if last_rec and prem and last_rec + 1 < prem:
-                st.warning(
-                    f"Last year owners were billed {money(last_rec)} but the premium was {money(prem)}. "
-                    f"That is why recovery looks too small. This year we bill {money(bill)} on the PQ."
-                )
-        st.checkbox(
-            "Calculate CSOS from the legal formula: 2% of (monthly admin levy − R500), max R40 per unit per month.",
-            key="auto_csos",
-            help="2% of (monthly admin levy minus R500), maximum R40 per unit per month. CSOS is its own column, not inside ordinary levies.",
-        )
-        if st.session_state.auto_csos and st.session_state.pq:
+        if st.session_state.pq:
             own = scheme_csos_yearly(st.session_state, approved_ordinary(st.session_state))
-            st.caption(f"This scheme’s CSOS = {money(own)} a year ({money(own/12)} / month for the complex). It is a PQ column, not part of ordinary levies.")
-        st.divider()
-        st.divider()
-        st.subheader("Meeting decision — Levies received")
-        st.caption(
-            "The cost lines do not change. This choice only sets what owners are charged. "
-            "Same as last year keeps last year’s ordinary levy. It does not follow this month’s debit."
-        )
-        _mode = st.radio(
-            "What should owners be charged?",
-            ["costs", "hold", "pct", "amount"],
-            format_func=lambda x: {
-                "costs": "What the costs need",
-                "hold": "Same as last year’s ordinary levy (no increase)",
-                "pct": "A % on last year’s levies",
-                "amount": "A rand amount for the year",
-            }[x],
-            index=["costs", "hold", "pct", "amount"].index(st.session_state.get("levy_approve_mode") or "costs"),
-            key="levy_approve_mode",
-        )
-        _costs_now = ordinary_total(st.session_state)
-        _actual_now = ordinary_actual(st.session_state)
-        if _mode == "pct":
-            st.number_input(
-                "Approved % (type 10 for 10%)",
-                step=0.5,
-                key="levy_approved_pct",
-                help="10 means last year’s levies plus 10%.",
-            )
-        elif _mode == "amount":
-            st.number_input(
-                "Approved amount for the year",
-                min_value=0.0,
-                step=1000.0,
-                key="levy_approved_amount",
-            )
-        _approved_now = approved_ordinary(st.session_state)
-        _gap_now = _costs_now - _approved_now
-        _months_now = max(1, int(st.session_state.get("actual_months") or 12))
-        _last_now = _actual_now / _months_now * 12.0 if 0 < _months_now < 12 and _actual_now > 0.5 else _actual_now
-        _need_up = _costs_now - _last_now if _last_now > 0.5 else _costs_now
-        _agree_up = _approved_now - _last_now if _last_now > 0.5 else _approved_now
-        _need_pct = (_need_up / _last_now * 100.0) if _last_now > 0.5 else 0.0
-        _agree_pct = (_agree_up / _last_now * 100.0) if _last_now > 0.5 else 0.0
-        st.markdown(
-            f"Last year’s ordinary levy **{money(_last_now)}** ({money(_last_now / 12)} a month).\n\n"
-            f"Required annual levy **{money(_costs_now)}** ({money(_costs_now / 12)} a month).\n\n"
-            f"Required increase **{money(_need_up)}** ({_need_pct:+.1f}%).\n\n"
-            f"Total annual levy agreed **{money(_approved_now)}** ({money(_approved_now / 12)} a month).\n\n"
-            f"Agreed increase **{money(_agree_up)}** ({_agree_pct:+.1f}%)."
-        )
-        _claims_off = sum(claim_off_amount(r) for r in total_expense_recoveries(st.session_state))
-        if _claims_off > 0.5:
-            st.caption(
-                f"Insurance claims not split by job: {money(_claims_off)}. "
-                "That comes off the expense total in this levy. If Budgeted yearly is 0, the Actual received is used. The supplier lines stay as billed."
-            )
-        if _mode == "hold":
-            stay = levy_stay_amount(st.session_state)
-            if stay > 0.5:
-                st.caption(
-                    f"No increase. The levy stays on last year’s ordinary levy, {money(stay)} a year ({money(stay / 12)} a month). "
-                    "Leave the yellow cell at 0."
-                )
-            else:
-                st.warning("Type the current ordinary levy on the left. That is what owners pay now.")
-        if _actual_now > 0.5 and _mode == "pct":
-            st.caption(f"Last year’s levies on the line: {money(_actual_now)}.")
-        if _gap_now > 1:
-            st.warning(
-                f"Gap {money(_gap_now)}. The costs are still higher than the approved levy. "
-                "Cut a cost, or the meeting must take this from the reserve."
-            )
-        elif _gap_now < -1:
-            st.info(f"The approved levy is {money(-_gap_now)} more than the costs. That extra stays in the funds.")
+            st.caption(f"CSOS is always calculated: 2% of (that unit's monthly admin levy minus R500), maximum R40 a month. This scheme's CSOS is {money(own)} a year ({money(own / 12)} a month). It is not in the ordinary levy %.")
+        else:
+            st.caption("CSOS is always calculated: 2% of (that unit's monthly admin levy minus R500), maximum R40 a month. Load the unit file to see this scheme's total. It is not in the ordinary levy %.")
+        st.caption("Insurance is chosen once, on the left. It is not set again here.")
+
         section_form(
             "levy",
             "Levy Income",
-            "Ordinary levies and CSOS cannot lower the ordinary levy. "
-            "Reserve Fund Contribution is not on the normal budget. It is on the reserve sheet. Changing it does not change the ordinary levy, unless it is added into the one levy. "
-            "On a special levy, use Goes to. Reserve fund sends that money into the reserve. "
-            "Municipal sends it to the city bill, so the ordinary levy does not also charge that rand. "
-            "A project does the same. An expense takes it off that cost. "
-            "Boathouse, boatport and any other levy (not Ordinary Levies) have their own %. Type the % and Save. Budgeted yearly follows that %. "
-            "Any other levy can lower the ordinary levy: tick that box when the money helps pay repairs. "
+            "Ordinary levies, CSOS and any other levy such as a boathouse. Type the GL code. "
+            "The ordinary levy follows the costs. It is not typed here, and nothing on this list lowers it. "
+            "Another levy has its own %. It does not change the ordinary levy %. "
             "Add a row, then Save.",
             income=True,
         )
@@ -8910,35 +8899,31 @@ def main():
         section_form(
             "other",
             "Other Income",
-            "Rental, interest, penalties and the like. Tick Lower the levies only on the lines that should bring this complex’s levy down. Leave the tick off if that income is not used.",
+            "Rental, interest, penalties and the like. Shown on the sheet. It does not lower the ordinary levy, and it is not part of the surplus. Type the GL code, then Save.",
             income=True,
         )
         st.divider()
         section_form(
             "recoveries_other",
             "Recovery income",
-            "Add garden recovered here as well as on Fixed monthly charges. "
-            "Legal fees recovered and a repair invoiced to an owner also go here. "
-            "The cost stays on Expenditure. Do not set it to 0. "
-            "Type the amount, pick Comes off this cost, then Save. "
-            "If you know the job, pick that expense. "
-            "If you only have the insurance money and not the split, pick Budgeted yearly — total expenses. "
-            "That budgeted yearly comes off the expense total in the next levy. The expense lines stay the supplier bills.",
+            "Municipal recoveries go here: electricity, water, sewerage, refuse. Type the amount, the GL code and Comes off, then Save. "
+            "A recovery is use billed back. It comes off that city bill. It is not added as income. "
+            "A fixed monthly charge is the next list. Both can come off the same bill, once each. "
+            "Do not type the same rand in both lists. "
+            "If a claim is not split by job, pick Budgeted yearly — total expenses.",
             claims=True,
         )
         st.divider()
         section_form(
             "fixed",
             "Fixed monthly charges on the owner invoice",
-            "ADD the garden contract here. Do not set Garden Services on Expenditure to 0. "
-            "Also add it under Recovery income so the books match. "
-            "Type the YEARLY total for the whole complex, then Save. "
-            "Each owner pays that total ÷ 12 ÷ units. That amount is left out of the ordinary levy. "
-            "Same for private refuse when every unit pays the same rand. "
-            "Garden repairs stay in the levy. Do not put insurance here.",
+            "A set monthly amount, the same for every unit, such as a garden contract. "
+            "Pick Comes off. If it is blank, the amount is not used. "
+            "The supplier bill stays. Only the part owners are not already paying goes into the ordinary levy. "
+            "Do not put insurance here. Do not put a municipal recovery here.",
         )
 
-    with tabs[3]:
+    with tabs[2]:
         ag, ar = municipal_split(st.session_state, "actual")
         yg, yr = municipal_split(st.session_state, "yearly")
         st.markdown("**Last year — add the Actual column like this**")
@@ -9049,7 +9034,7 @@ def main():
             move=True,
         )
 
-    with tabs[4]:
+    with tabs[3]:
         section_form(
             "expenditure",
             "Expenditure",
@@ -9066,7 +9051,7 @@ def main():
         )
         subs_editor("expenditure")
 
-    with tabs[5]:
+    with tabs[4]:
         over_pay = [
             it for it in (st.session_state.sections.get("rm") or [])
             if float(it.get("insurance") or 0) > float(it.get("yearly") or 0) + 0.5
@@ -9107,7 +9092,7 @@ def main():
         )
         subs_editor("rm")
 
-    with tabs[6]:
+    with tabs[5]:
         section_form(
             "personnel",
             "Personnel",
@@ -9119,7 +9104,7 @@ def main():
             move=True,
         )
 
-    with tabs[7]:
+    with tabs[6]:
         other_inc, tax_est = estimate_income_tax(st.session_state)
         st.subheader("Income tax")
         st.markdown(
@@ -9204,7 +9189,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             move=True,
         )
 
-    with tabs[8]:
+    with tabs[7]:
         section_form(
             "projects",
             "Special projects",
@@ -9215,12 +9200,12 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             move=True,
         )
 
-    with tabs[9]:
+    with tabs[8]:
         st.subheader("Reserve fund budget")
         st.caption(
             "This is the savings account. It is not Levy Income. "
             "Type this year’s contribution here. The yellow Agreed reserve on the Excel sheet follows this tab. "
-            "Changing it does not change the ordinary levy, unless you choose Added into the ordinary levy."
+            "Changing it does not change the ordinary levy. The reserve is never inside the ordinary levy."
         )
         st.session_state.scheme_type = st.radio(
             "What kind of scheme is this?",
@@ -9229,23 +9214,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             index=0 if st.session_state.get("scheme_type") != "hoa" else 1,
         )
         box_help("scheme")
-        st.session_state.reserve_balance = st.number_input(
-            "Opening balance — start of the actual year",
-            value=float(st.session_state.get("reserve_balance") or 0),
-            min_value=0.0,
-            step=1000.0,
-            help="The reserve bank balance on the first day of the year in the Actual column. Not the year-end closing, and not the balance today. Example: Actual is 2025/2026, so type the balance on the first day of 2025/2026. Interest earned during that year is the next block. Do not put it in this box.",
-        )
-        box_help("balance")
-        reserve_line = next((r for r in (st.session_state.sections.get("levy") or []) if family(r.get("desc") or "") == "reserve"), None)
-        if reserve_line is not None:
-            reserve_line["actual"] = st.number_input(
-                "Collected last year",
-                value=float(reserve_line.get("actual") or 0),
-                min_value=0.0,
-                step=1000.0,
-                help="What owners paid into the reserve last year. Not the bank balance.",
-            )
+        st.caption("The opening balance and what owners paid into the reserve are on the left.")
+
         st.markdown("**Paid over, more than collected**")
         st.caption(
             "Use this when more was moved into the reserve than owners paid. "
@@ -9350,34 +9320,15 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             else:
                 st.caption("Body corporate note only. The Act’s minimum shows once last year’s ordinary levy is on Income. The note does not change the amount.")
         bill_now = st.session_state.get("reserve_bill") or "pq"
-        if bill_now not in ("pq", "equal", "levy"):
+        if bill_now not in ("pq", "equal"):
             bill_now = "pq"
-        st.session_state.reserve_bill = st.radio(
-            "How do owners pay it?",
-            ["pq", "equal", "levy"],
-            index=["pq", "equal", "levy"].index(bill_now),
-            format_func=lambda x: {
-                "pq": "Extra line, split by each unit’s PQ",
-                "equal": "Same amount for every unit",
-                "levy": "Added into the ordinary levy",
-            }[x],
-        )
-        box_help("bill")
         n_reserve_units = max(len(st.session_state.pq or []), 1)
         each_month = contrib / 12.0 / n_reserve_units
-        if st.session_state.reserve_bill == "levy":
-            st.caption("Owners pay one levy. This amount is inside that levy. It is not a line under Levy Income. The PQ still shows the two parts.")
-        elif st.session_state.reserve_bill == "equal":
-            st.caption(
-                f"Every unit pays {money(each_month)} a month. "
-                f"{n_reserve_units} units. The PQ is not used. A bigger unit does not pay more. "
-                "This is the figure on the PQ under Reserve Fund."
-            )
+        if bill_now == "equal":
+            st.caption(f"Every unit pays {money(each_month)} a month ({n_reserve_units} units). Change how owners pay on the left.")
         else:
-            st.caption(
-                f"Split by PQ, so units do not each pay {money(each_month)}. "
-                "Choose Same amount for every unit if every home must pay the same rand."
-            )
+            st.caption(f"Split by PQ, so units do not each pay {money(each_month)}. Change how owners pay on the left. The reserve is never inside the ordinary levy.")
+
         st.session_state.special_in_ordinary = st.checkbox(
             "Pay the 10-year projects from the ordinary levy",
             value=bool(st.session_state.special_in_ordinary),
@@ -9388,33 +9339,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         fy_start, fy_end = financial_year_pair(st.session_state)
         actual_label = actual_year_label(st.session_state)
         budget_label = budget_year_label(st.session_state)
-        st.markdown("**Reserve actual vs budget**")
-        st.caption(
-            "Upload the WeConnectU Actual vs Budget file when it has the reserve or 10-year section. "
-            "This fills Budgeted and Spent on the jobs below. Expenditure is not changed."
-        )
-        reserve_wcu = st.file_uploader(
-            "Reserve actual vs budget (Excel)",
-            type=["xlsx", "xls", "xlsm"],
-            key="reserve_actual_xlsx",
-        )
-        if reserve_wcu is not None and st.button("Load into reserve jobs", key="load_reserve_actuals"):
-            try:
-                rows = extract_wcu(reserve_wcu)
-                n_res = apply_reserve_actuals(st.session_state, rows)
-                st.session_state["_nonce_reserve_jobs"] = int(st.session_state.get("_nonce_reserve_jobs") or 0) + 1
-                if n_res:
-                    st.session_state.msg = (
-                        f"Loaded {n_res} reserve jobs. Budgeted and Spent are on this tab. Expenditure was not changed."
-                    )
-                else:
-                    st.session_state.msg = (
-                        "No reserve or 10-year lines were found in that file. "
-                        "The job names need to match the plan, or the file needs a 10-year heading."
-                    )
-                st.rerun()
-            except Exception as e:
-                st.error(f"Could not read that file: {e}")
+        st.caption("Upload the reserve actual-vs-budget file on the left, only if this complex has one.")
+
         st.markdown(f"**Jobs — {actual_label} budgeted, and the {budget_label} budget**")
         st.caption(
             "These rows come from the 10-year plan. "
@@ -9565,9 +9491,9 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         )
         st.caption("The opening box is the first day of the Actual year, not the year-end closing and not the balance today. Interest is added on its own line. It is not already inside the opening. Spent is what was paid. The plan for the budget year is not taken off the actual year.")
 
-    with tabs[11]:
+    with tabs[10]:
         st.subheader("PQ / levy schedule")
-        st.caption("Choose the unit ratio Excel here, or use All units pay the same on the left when every home pays the same. WeConnectU’s PQ column is often 0 — we use Ratio 1. The ratios must add to 1.000.")
+        st.caption("Levies use Ratio. The reserve uses PQ. If the file has only one column, both use it, and the message says so. Both columns should add to 1.")
         pq_here = st.file_uploader(
             "Upload unit ratios",
             type=["xlsx", "xls", "xlsm", "csv"],
@@ -9714,10 +9640,10 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             else:
                 st.caption("Type the current ordinary levy on the left to fill Pay now. It does not change the budget.")
 
-    with tabs[10]:
+    with tabs[9]:
         st.subheader("10-year maintenance plan")
         st.caption(
-            "Type the plan, or paste it from Excel, including the year headings. "
+            "Upload and paste are on the left. Check or type the plan in this grid, including the year headings. "
             "100 000,00 means one hundred thousand. 10 000,00 means ten thousand, not one million. "
             "The comma is the cents. Paste the original plan, not a sheet this app already saved. "
             "The year on the left is the budget year, not the actual year. "
@@ -9728,47 +9654,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             "Save writes the spend year and the budget year to the Reserve fund tab and to the Excel sheet. "
             "Spent, on the Reserve fund tab, is what was paid. The closing subtracts Spent, not the plan amount."
         )
-        ymp_up = st.file_uploader("Upload 10-year plan Excel (or last year’s budget workbook)", type=["xlsx", "xls"], key="ymp_xlsx")
-        if ymp_up and st.button("Load 10-year plan"):
-            try:
-                xl = pd.ExcelFile(ymp_up)
-                named = [n for n in xl.sheet_names if re.search(r"ymp|10\s*year|ten\s*year|maintenance", n, re.I)]
-                parsed = []
-                for sheet in (named or xl.sheet_names):
-                    trial = parse_ymp_sheet(pd.read_excel(xl, sheet_name=sheet, header=None), plan_start_year(st.session_state))
-                    if len(trial) > len(parsed):
-                        parsed = trial
-                if parsed:
-                    st.session_state.ymp = [p for p in parsed if (p.get("desc") or "").strip()]
-                    n = replace_plan(st.session_state, st.session_state.ymp)
-                    st.session_state["ymp_nonce"] = int(st.session_state.get("ymp_nonce") or 0) + 1
-                    st.success(f"Replaced the old plan. {len(st.session_state.ymp)} projects. Anything that was not in this file has been removed.")
-                    st.rerun()
-                else:
-                    st.error("Could not find the year headings 2025, 2026, 2027 on that sheet.")
-            except Exception as e:
-                st.error(f"Could not read 10-year plan: {e}")
-        paste = st.text_area("Paste the new plan here. This replaces the old plan.", height=160, key="ymp_paste")
-        if st.button("Paste into plan") and paste.strip():
-            if not re.search(r"20[2-4]\d", paste):
-                st.error(
-                    "That paste has no year headings, so the columns cannot be read. "
-                    "In Excel, start the copy on the row that says 2025  2026  2027, and copy down to the last project. "
-                    "Do not copy only the bottom of the sheet. Do not copy the total row."
-                )
-            else:
-                parsed = parse_ymp_paste(paste, plan_start_year(st.session_state))
-                good = [p for p in parsed if (p.get("desc") or "").strip()]
-                if good:
-                    n = replace_plan(st.session_state, good)
-                    st.session_state["ymp_nonce"] = int(st.session_state.get("ymp_nonce") or 0) + 1
-                    st.success(f"Replaced the old plan with {len(good)} projects. The old projects are gone.")
-                    st.rerun()
-                else:
-                    st.error(
-                        "The year headings were there, but no project amounts were found. "
-                        "Copy from the 2025  2026  2027 row down to the last project, and keep the empty cells."
-                    )
+        st.caption("Upload or paste the plan on the left. Check it in the grid below, then Save.")
         ymp_rows = []
         ylabels = [year_heading(st.session_state, y) for y in plan_column_years(st.session_state)]
         col_years = plan_column_years(st.session_state)
@@ -9835,17 +9721,22 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.success(f"Saved {len(kept)} projects. The Reserve fund tab and the reserve sheet use this plan. Deleted rows stay deleted.")
             st.rerun()
 
-    with tabs[12]:
+    with tabs[11]:
         show_pr_notes(st.session_state)
 
-    with tabs[13]:
+    with tabs[12]:
         st.subheader("Download Excel")
         st.caption("Budget, Reserve, PQ and 10-year plan. Special projects that must be done now are on the Budget sheet, inside the levy. Yellow cells are Budgeted Yearly. Type the rand. The levy follows the rand.")
+        st.markdown("**On the Excel sheet**")
+        st.caption("One list for the budget sheet. These ticks do not change the levy.")
+        st.checkbox("GL code", key="show_gl_col")
         st.checkbox(
-            "Include the % column",
+            "% column",
             key="show_pct",
             help="Shows the % next to each line. It is worked out from Actual and Budgeted yearly. Changing the yellow rand changes the %. Typing a % does not change the rand.",
         )
+        st.checkbox("Monthly", key="show_monthly")
+        st.checkbox("Notes", key="show_notes")
         st.checkbox(
             "Show the ordinary levy increase %",
             key="show_levy_pct",
@@ -9864,6 +9755,9 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.session_state["_xlsx_pct"] = bool(st.session_state.get("show_pct"))
             st.session_state["_xlsx_levy_pct"] = bool(st.session_state.get("show_levy_pct"))
             st.session_state["_xlsx_note"] = bool(st.session_state.get("show_estimate_note"))
+            st.session_state["_xlsx_gl"] = bool(st.session_state.get("show_gl_col", True))
+            st.session_state["_xlsx_monthly"] = bool(st.session_state.get("show_monthly", True))
+            st.session_state["_xlsx_notes"] = bool(st.session_state.get("show_notes", True))
             st.session_state["_xlsx_decision"] = (
                 st.session_state.get("levy_approve_mode") or "costs",
                 round(float(st.session_state.get("levy_approved_pct") or 0), 4),
@@ -9885,6 +9779,9 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.session_state.get("_xlsx_pct") != bool(st.session_state.get("show_pct"))
             or st.session_state.get("_xlsx_levy_pct") != bool(st.session_state.get("show_levy_pct"))
             or st.session_state.get("_xlsx_note") != bool(st.session_state.get("show_estimate_note"))
+            or st.session_state.get("_xlsx_gl") != bool(st.session_state.get("show_gl_col", True))
+            or st.session_state.get("_xlsx_monthly") != bool(st.session_state.get("show_monthly", True))
+            or st.session_state.get("_xlsx_notes") != bool(st.session_state.get("show_notes", True))
             or st.session_state.get("_xlsx_decision") != decision_now
         )
         if stale:
@@ -9898,7 +9795,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
 
-    with tabs[14]:
+    with tabs[13]:
         st.subheader("After the meeting")
         st.caption(
             "This does not change the other tabs. It builds a copy. "
