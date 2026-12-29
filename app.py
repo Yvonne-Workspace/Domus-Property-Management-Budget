@@ -9443,29 +9443,41 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         )
         interest_lines = reserve_interest_lines(st.session_state)
         if not interest_lines:
-            added = row("Investment Income", "Bank and investment interest. Added on the reserve sheet. Not part of the ordinary levy.")
-            st.session_state.sections.setdefault("other", []).append(added)
-            interest_lines = [added]
+            st.caption("There is no interest line yet. Add it under Other Income, or add it here. It will not be added again after you delete it.")
+            if st.button("Add interest line", key="add_interest_line"):
+                added = row("Interest received — Reserve account", "Bank interest on the reserve account. Added on the reserve sheet. Not part of the ordinary levy.")
+                st.session_state.sections.setdefault("other", []).append(added)
+                st.session_state["_nonce_other"] = int(st.session_state.get("_nonce_other") or 0) + 1
+                st.rerun()
         for line in interest_lines:
-            name = line.get("desc") or "Investment Income"
+            name = line.get("desc") or "Interest received"
+            ident = line.get("id") or norm(name)
             c1, c2 = st.columns(2)
-            earned = c1.number_input(
-                f"{name} — earned in the actual year",
-                value=float(line.get("actual") or 0),
-                min_value=0.0,
-                step=100.0,
-            )
-            budgeted = c2.number_input(
-                f"{name} — budget for the new year",
-                value=float(line.get("yearly") or 0),
-                min_value=0.0,
-                step=100.0,
-            )
-            line["actual"] = earned
-            line["yearly"] = budgeted
+
+            def _bind(label, key, field, col):
+                current = round(float(line.get(field) or 0), 2)
+                src = key + "_src"
+                if key not in st.session_state:
+                    st.session_state[key] = current
+                    st.session_state[src] = current
+                elif abs(float(st.session_state.get(key) or 0) - float(st.session_state.get(src) or 0)) > 0.009:
+                    line[field] = round(float(st.session_state[key]), 2)
+                    st.session_state[src] = line[field]
+                    st.session_state["_interest_edited"] = True
+                else:
+                    st.session_state[key] = current
+                    st.session_state[src] = current
+                col.number_input(label, min_value=0.0, step=1.0, key=key)
+
+            _bind(f"{name} — earned in the actual year", f"int_act_{ident}", "actual", c1)
+            _bind(f"{name} — budget for the new year", f"int_year_{ident}", "yearly", c2)
+            earned = float(line.get("actual") or 0)
+            budgeted = float(line.get("yearly") or 0)
             line["pct"] = 0.0 if earned < 0.5 else (budgeted / earned) * 100.0 - 100.0
-            line["edit_mode"] = "yearly"
+            line["edit_mode"] = "amount"
             line["reduces_levy"] = False
+        if st.session_state.pop("_interest_edited", False):
+            st.session_state["_nonce_other"] = int(st.session_state.get("_nonce_other") or 0) + 1
         mode_now = st.session_state.get("reserve_mode") or "amount"
         if mode_now in ("15pct", "legal", "pct15"):
             if float(st.session_state.get("reserve_pct") or 0) < 0.5:
