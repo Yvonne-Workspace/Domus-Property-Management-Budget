@@ -1380,17 +1380,10 @@ def reserve_interest(state: dict, field: str) -> float:
     return sum(abs(float(r.get(field) or 0)) for r in reserve_interest_lines(state))
 
 
-def projected_reserve(state: dict) -> float:
-    """Same closing as the RESERVE sheet.
-    Last year = opening + last year’s contribution + interest earned that year − what was paid.
-    This budget = that figure + this year’s contribution + budgeted interest − this year’s plan.
-    The opening is the first day of the Actual year, so that year’s interest is not already in it.
-    """
+def reserve_actual_close(state: dict) -> float:
+    """What is in the reserve at the end of the actual year. Same roll as the RESERVE sheet."""
     opening = float(state.get("reserve_balance") or 0)
-    last = 0.0
-    for r in (state.get("sections") or {}).get("levy") or []:
-        if family(r.get("desc") or "") == "reserve":
-            last = float(r.get("actual") or 0)
+    last = last_reserve_paid(state)
     spent_last = municipal_paid_by_reserve(state)
     for key in ("expenditure", "rm", "personnel", "tax"):
         for r in (state.get("sections") or {}).get(key) or []:
@@ -1400,8 +1393,22 @@ def projected_reserve(state: dict) -> float:
             max(0.0, float(r.get("actual") or 0))
             for r in (state.get("sections") or {}).get("special") or []
         )
-    close_last = opening + last + reserve_interest(state, "actual") + float(state.get("reserve_paid_over_actual") or 0) - spent_last
-    return close_last + reserve_contribution(state) + reserve_interest(state, "yearly") + float(state.get("reserve_paid_over_budget") or 0) - reserve_project_spend(state)
+    return opening + last + reserve_interest(state, "actual") + float(state.get("reserve_paid_over_actual") or 0) - spent_last
+
+
+def projected_reserve(state: dict) -> float:
+    """Same closing as the RESERVE sheet.
+    Last year = opening + last year’s contribution + interest earned that year − what was paid.
+    This budget = that figure + this year’s contribution + budgeted interest − this year’s plan.
+    The opening is the first day of the Actual year, so that year’s interest is not already in it.
+    """
+    return (
+        reserve_actual_close(state)
+        + reserve_contribution(state)
+        + reserve_interest(state, "yearly")
+        + float(state.get("reserve_paid_over_budget") or 0)
+        - reserve_project_spend(state)
+    )
 
 
 def rm_budget(state: dict) -> float:
@@ -4083,6 +4090,471 @@ def _fix_logo_links(bio: BytesIO) -> BytesIO:
     return out
 
 
+def _agm_jobs(state: dict) -> list:
+    """Jobs the reserve will pay in the budget year. Not the full 10 years."""
+    jobs = []
+    if state.get("special_in_ordinary"):
+        names = set()
+    else:
+        year = budget_plan_year(state)
+        names = set()
+        for p in state.get("ymp") or []:
+            desc = str(p.get("desc") or "").strip()
+            if not desc:
+                continue
+            amt = max(0.0, plan_amount(p.get("years") or [], year))
+            if amt > 0.5:
+                jobs.append((desc, amt))
+                names.add(norm(desc))
+        for r in (state.get("sections") or {}).get("special") or []:
+            desc = str(r.get("desc") or "").strip()
+            if not desc or norm(desc) in names:
+                continue
+            amt = float(r.get("yearly") or 0)
+            if amt < 0.5:
+                amt = float(r.get("this_budget") or 0)
+            if amt > 0.5:
+                jobs.append((desc, amt))
+                names.add(norm(desc))
+    for key in ("expenditure", "rm", "personnel", "tax"):
+        for r in (state.get("sections") or {}).get(key) or []:
+            amt = reserve_funded_next(state, r)
+            desc = str(r.get("desc") or "").strip()
+            if desc and amt > 0.5 and norm(desc) not in names:
+                jobs.append((desc, amt))
+    return jobs
+
+
+def _agm_groups(state: dict) -> list:
+    """Plain groups that add up to the ordinary levy. Empty groups are left off."""
+    s = state.get("sections") or {}
+    groups = []
+
+    def take(rows):
+        kept = []
+        total = 0.0
+        for r in rows:
+            piece = line_in_levy(state, r)
+            if piece > 0.5:
+                kept.append((r.get("desc") or "").strip())
+                total += piece
+        return total, kept
+
+    city = municipal_in_levy(state)
+    city_names = []
+    for r in s.get("municipal") or []:
+        if is_muni_recovery(r.get("desc") or "", r.get("is_recovery")):
+            continue
+        if abs(float(r.get("yearly") or 0)) > 0.5:
+            city_names.append((r.get("desc") or "").strip())
+    city_note = ", ".join(n for n in city_names if n)
+    if municipal_gross_and_rec(state)[1] > 0.5:
+        city_note = (city_note + ". " if city_note else "") + "After what owners pay back"
+    if abs(city) > 0.5 or city_names:
+        groups.append(("City accounts", city, city_note or "The city bill"))
+
+    people, people_names = take(s.get("personnel") or [])
+    if people > 0.5:
+        groups.append(("People and contracts", people, ", ".join(people_names[:4]) or "Salaries and contracts"))
+
+    exp = list(s.get("expenditure") or [])
+    ins_rows = [r for r in exp if "insur" in (r.get("desc") or "").lower() and "claim" not in (r.get("desc") or "").lower()]
+    other_exp = [r for r in exp if r not in ins_rows]
+    ins_amt, _ins_names = take(ins_rows)
+    if ins_amt > 0.5:
+        groups.append(("Insurance", ins_amt, "The building policy"))
+
+    repairs, repair_names = take(list(s.get("rm") or []) + list(s.get("projects") or []))
+    if repairs > 0.5:
+        note = ", ".join(repair_names[:3]) if repair_names else "The jobs the levy pays this year"
+        groups.append(("Repairs", repairs, note))
+
+    rest_rows = list(other_exp)
+    rest_rows += [r for r in (s.get("tax") or []) if is_tax_account(r.get("desc") or "")]
+    rest, rest_names = take(rest_rows)
+    if state.get("special_in_ordinary"):
+        special_amt = sum_net(s.get("special") or [])
+        if special_amt > 0.5:
+            rest += special_amt
+            rest_names.append("Special projects in the levy")
+    claims = sum(claim_off_amount(r) for r in total_expense_recoveries(state))
+    rest -= claims
+    target = ordinary_total(state)
+    shown = sum(g[1] for g in groups) + rest
+    rest += target - shown
+    if abs(rest) > 0.5 or rest_names:
+        note = ", ".join(n for n in rest_names[:4] if n) or "Managing agent, bank charges and the rest"
+        if claims > 0.5:
+            note += ". Claims paid back are already taken off"
+        groups.append(("Management and the rest", rest, note))
+    elif abs(target - sum(g[1] for g in groups)) > 0.5:
+        groups.append(("Management and the rest", target - sum(g[1] for g in groups), "Managing agent, bank charges and the rest"))
+    return groups
+
+
+def _agm_changes(state: dict) -> list:
+    """The three biggest moves, in plain words. Skipped when last year has no figures."""
+    moves = []
+    g_act, r_act = municipal_split(state, "actual")
+    g_bud, r_bud = municipal_split(state, "yearly")
+    city_act = g_act - r_act
+    city_bud = municipal_in_levy(state)
+    if abs(city_act) > 0.5 or abs(city_bud) > 0.5:
+        diff = city_bud - city_act
+        if abs(diff) >= 100:
+            moves.append((abs(diff), "City accounts", diff, "The city bill, after what owners pay back."))
+    for key in ("expenditure", "rm", "personnel", "tax", "projects"):
+        for r in (state.get("sections") or {}).get(key) or []:
+            budget = line_in_levy(state, r)
+            actual = abs(float(r.get("actual") or 0))
+            if budget < 0.5 and actual < 0.5:
+                continue
+            if skip_from_ordinary(r, state) and budget < 0.5:
+                continue
+            diff = budget - actual
+            if abs(diff) < 100:
+                continue
+            name = (r.get("desc") or "A cost").strip()
+            if actual < 0.5 and budget > 0.5:
+                words = "A new amount. Last year it was not in the levy."
+            elif budget < 0.5 and actual > 0.5:
+                words = "Left out of next year."
+            elif diff > 0:
+                words = "Higher than last year."
+            else:
+                words = "Lower than last year."
+            moves.append((abs(diff), name, diff, words))
+    moves.sort(key=lambda x: x[0], reverse=True)
+    return moves[:3]
+
+
+def _agm_unit_sentence(state: dict, now_year: float, next_year: float) -> str:
+    units = []
+    for u in state.get("pq") or []:
+        share = unit_ratio(u)
+        if share > 0:
+            units.append((str(u.get("Unit") or "").strip() or "A unit", share))
+    if not units:
+        return ""
+    lo = min(s for _, s in units)
+    hi = max(s for _, s in units)
+    if hi - lo <= 0.0005:
+        share = units[0][1]
+        return (
+            f"Every unit pays {money(now_year * share / 12.0)} a month now "
+            f"and will pay {money(next_year * share / 12.0)}."
+        )
+    name, share = units[0]
+    return (
+        f"For example, {name} pays {money(now_year * share / 12.0)} a month now "
+        f"and will pay {money(next_year * share / 12.0)}. Other units follow their own ratio."
+    )
+
+
+def write_agm_pack(wb, state: dict, brand) -> None:
+    """Two short sheets for the AGM. Figures come from this complex. The % is optional."""
+    show_pct = bool(state.get("show_agm_pct", True))
+    name = (state.get("complex_name") or "Body corporate").strip()
+    year = (state.get("fin_year") or "").strip()
+    now_year = ordinary_actual(state)
+    if now_year < 0.5:
+        now_year = float(state.get("current_monthly_levy") or 0) * 12.0
+    next_year = approved_ordinary(state)
+    increase = next_year - now_year if now_year > 0.5 else next_year
+    pct = (increase / now_year) if now_year > 0.5 else None
+    gold = PatternFill("solid", fgColor="FFF3C4")
+    pale = PatternFill("solid", fgColor="F5F8FB")
+    white = PatternFill("solid", fgColor="FFFFFF")
+    navy_fill = PatternFill("solid", fgColor=NAVY)
+    dark = PatternFill("solid", fgColor="0F3052")
+
+    def head(ws, title, subtitle):
+        brand(ws)
+        ws.row_dimensions[1].height = 78
+        ws.merge_cells("B2:F2")
+        ws["B2"] = name
+        ws["B2"].font = Font(name="Calibri", bold=True, size=20, color=NAVY)
+        ws.merge_cells("B3:F3")
+        ws["B3"] = "  ·  ".join(x for x in ("Body corporate", year) if x)
+        ws["B3"].font = Font(name="Calibri", size=12, color="5B6770")
+        ws.merge_cells("B4:F4")
+        ws["B4"] = title
+        ws["B4"].font = Font(name="Calibri", bold=True, size=22, color=NAVY)
+        ws.merge_cells("B5:F5")
+        ws["B5"] = subtitle
+        ws["B5"].font = Font(name="Calibri", size=12, italic=True, color="5B6770")
+        for col, width in enumerate([3, 36, 22, 18, 42, 14], 1):
+            ws.column_dimensions[get_column_letter(col)].width = width
+        ws.page_setup.orientation = "portrait"
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 1
+        ws.page_setup.horizontalCentered = True
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_margins.left = 0.45
+        ws.page_margins.right = 0.4
+        ws.page_margins.top = 0.4
+        ws.page_margins.bottom = 0.4
+        ws.sheet_view.showGridLines = False
+        ws.sheet_view.zoomScale = 110
+        ws.oddFooter.left.text = "Domus Property Management"
+        ws.oddFooter.right.text = "AGM pack"
+        ws.oddFooter.left.font = "Calibri"
+        ws.oddFooter.left.size = 9
+        return 7
+
+    def banner(ws, r, text, fill):
+        ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=5)
+        cell = ws.cell(r, 2, text)
+        cell.font = Font(name="Calibri", bold=True, size=11, color="9C0006")
+        cell.fill = fill
+        for col in range(2, 6):
+            ws.cell(r, col).fill = fill
+            ws.cell(r, col).border = THIN
+        ws.row_dimensions[r].height = 22
+        return r + 1
+
+    def vote_row(ws, r, label, monthly, yearly, emphasis=False):
+        for col in range(2, 6):
+            ws.cell(r, col).fill = gold
+            ws.cell(r, col).border = THIN
+        lab = ws.cell(r, 2, label)
+        lab.font = Font(name="Calibri", bold=True, size=13, color="1E1E1E")
+        mon = ws.cell(r, 3, monthly)
+        mon.number_format = '"R "#,##0.00" a month"'
+        mon.font = Font(name="Calibri", bold=True, size=14, color="9C0006" if emphasis else NAVY)
+        mon.alignment = Alignment(horizontal="left", vertical="center")
+        yr = ws.cell(r, 5, yearly)
+        yr.number_format = '"R "#,##0.00" a year"'
+        yr.font = Font(name="Calibri", size=12, color="5B6770")
+        ws.row_dimensions[r].height = 24
+        return r + 1
+
+    ws = wb.create_sheet("AGM")
+    r = head(ws, "AGM budget", "What the owners vote on. Ordinary levy only.")
+    r = banner(ws, r, "THE VOTE", gold)
+    ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=5)
+    ws.cell(r, 2, "Ordinary levy for the whole complex").font = Font(name="Calibri", bold=True, size=14, color="0F3052")
+    for col in range(2, 6):
+        ws.cell(r, col).fill = gold
+    ws.row_dimensions[r].height = 24
+    r += 1
+    r = vote_row(ws, r, "Now", now_year / 12.0, now_year)
+    r = vote_row(ws, r, "Next year", next_year / 12.0, next_year)
+    r = vote_row(ws, r, "Increase", increase / 12.0, increase, emphasis=True)
+    if show_pct and pct is not None:
+        for col in range(2, 6):
+            ws.cell(r, col).fill = gold
+            ws.cell(r, col).border = THIN
+        ws.cell(r, 2, "Increase %").font = Font(name="Calibri", bold=True, size=13)
+        pct_cell = ws.cell(r, 3, pct)
+        pct_cell.number_format = "0.0%"
+        pct_cell.font = Font(name="Calibri", bold=True, size=16, color="9C0006")
+        ws.cell(r, 5, "Ordinary levy only. The reserve % is on the next sheet.").font = Font(name="Calibri", italic=True, size=10, color="5B6770")
+        ws.row_dimensions[r].height = 24
+        r += 1
+    r += 1
+    sentence = _agm_unit_sentence(state, now_year, next_year)
+    if sentence:
+        ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=5)
+        cell = ws.cell(r, 2, sentence)
+        cell.font = Font(name="Calibri", bold=True, size=13, color="1E1E1E")
+        cell.alignment = Alignment(wrap_text=True, vertical="center")
+        for col in range(2, 6):
+            ws.cell(r, col).fill = pale
+            ws.cell(r, col).border = THIN
+        ws.row_dimensions[r].height = 32
+        r += 2
+    else:
+        r += 1
+
+    ws.cell(r, 2, "Where next year’s levy goes").font = Font(name="Calibri", bold=True, size=16, color=NAVY)
+    r += 1
+    for col, text in ((2, "What it is"), (3, "For the year"), (5, "")):
+        cell = ws.cell(r, col, text)
+        cell.font = Font(name="Calibri", bold=True, size=11, color="FFFFFF")
+        cell.fill = navy_fill
+    ws.cell(r, 4).fill = navy_fill
+    ws.cell(r, 5).fill = navy_fill
+    r += 1
+    groups = _agm_groups(state)
+    gap = next_year - ordinary_total(state)
+    if abs(gap) > 1:
+        groups.append(("What the meeting changed", gap, "So the total is the levy the owners are asked to approve."))
+    for i, (label, amt, note) in enumerate(groups):
+        shade = white if i % 2 == 0 else pale
+        ws.cell(r, 2, label).font = Font(name="Calibri", bold=True, size=12)
+        amt_cell = ws.cell(r, 3, amt)
+        amt_cell.number_format = '"R "#,##0.00'
+        amt_cell.font = Font(name="Calibri", bold=True, size=12, color=NAVY)
+        ws.merge_cells(start_row=r + 1, start_column=2, end_row=r + 1, end_column=5)
+        note_cell = ws.cell(r + 1, 2, note)
+        note_cell.font = Font(name="Calibri", italic=True, size=9, color="5B6770")
+        for rr in (r, r + 1):
+            for col in range(2, 6):
+                ws.cell(rr, col).fill = shade
+        ws.row_dimensions[r].height = 20
+        ws.row_dimensions[r + 1].height = 18
+        r += 2
+    for col in range(2, 6):
+        ws.cell(r, col).fill = dark
+    ws.cell(r, 2, "Ordinary levy").font = Font(name="Calibri", bold=True, size=13, color="FFFFFF")
+    total_cell = ws.cell(r, 3, next_year)
+    total_cell.number_format = '"R "#,##0.00'
+    total_cell.font = Font(name="Calibri", bold=True, size=13, color="FFFFFF")
+    total_cell.fill = dark
+    ws.row_dimensions[r].height = 24
+    r += 2
+
+    changes = _agm_changes(state)
+    if changes:
+        ws.cell(r, 2, "What changed").font = Font(name="Calibri", bold=True, size=16, color=NAVY)
+        r += 1
+        for _size, label, diff, words in changes:
+            if diff > 0.5 and "new amount" not in words.lower():
+                moved = f"up {money(diff)}"
+            elif diff < -0.5:
+                moved = f"down {money(abs(diff))}"
+            else:
+                moved = money(abs(diff))
+            ws.cell(r, 2, label).font = Font(name="Calibri", bold=True, size=12)
+            ws.cell(r, 3, moved).font = Font(name="Calibri", bold=True, size=12, color="9C0006")
+            ws.merge_cells(start_row=r + 1, start_column=2, end_row=r + 1, end_column=5)
+            ws.cell(r + 1, 2, words).font = Font(name="Calibri", italic=True, size=10, color="5B6770")
+            for rr in (r, r + 1):
+                for col in range(2, 6):
+                    ws.cell(rr, col).border = THIN
+            ws.row_dimensions[r].height = 20
+            ws.row_dimensions[r + 1].height = 18
+            r += 2
+        r += 1
+    ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=5)
+    closer = "The reserve fund is the next sheet. It is not added to the ordinary levy."
+    if show_pct and pct is not None:
+        closer = "The reserve fund is the next sheet. Its % is not added to the ordinary levy %."
+    ws.cell(r, 2, closer).font = Font(name="Calibri", bold=True, size=11, color=NAVY)
+    ws.row_dimensions[r].height = 22
+    ws.print_area = f"A1:F{r}"
+    ws.page_setup.fitToHeight = 1
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+
+    res = wb.create_sheet("AGM Reserve")
+    r = head(res, "The savings for the big jobs", "This is not part of the ordinary levy. It has its own %." if show_pct else "This is not part of the ordinary levy.")
+    opening = reserve_actual_close(state)
+    contrib = reserve_contribution(state)
+    last = last_reserve_paid(state)
+    interest = reserve_interest(state, "yearly")
+    paid_over = float(state.get("reserve_paid_over_budget") or 0)
+    jobs = _agm_jobs(state)
+    spent = sum(amt for _, amt in jobs)
+    left = projected_reserve(state)
+    res_pct = (contrib / last - 1.0) if last > 0.5 else None
+
+    def pale_line(label, value, kind="rand", emphasis=False):
+        nonlocal r
+        for col in range(2, 6):
+            res.cell(r, col).fill = pale
+            res.cell(r, col).border = THIN
+        res.cell(r, 2, label).font = Font(name="Calibri", size=13, color="5B6770")
+        cell = res.cell(r, 3, value)
+        cell.font = Font(name="Calibri", bold=True, size=16, color="9C0006" if emphasis else NAVY)
+        if kind == "rand":
+            cell.number_format = '"R "#,##0.00'
+        elif kind == "month":
+            cell.number_format = '"R "#,##0.00" a month"'
+        elif kind == "pct":
+            cell.number_format = "0.0%"
+        res.row_dimensions[r].height = 26
+        r += 1
+
+    if abs(opening) < 0.5 and contrib < 0.5 and not jobs:
+        res.merge_cells(start_row=r, start_column=2, end_row=r, end_column=5)
+        res.cell(r, 2, "This budget has no reserve fund.").font = Font(name="Calibri", size=14, color=NAVY)
+        res.print_area = f"A1:F{r}"
+        return
+
+    pale_line("In the bank at the start of the new year", opening)
+    pale_line("Owners pay next year", contrib)
+    pale_line("That is", contrib / 12.0, "month")
+    if show_pct and res_pct is not None:
+        pale_line("Increase on last year", res_pct, "pct", emphasis=True)
+    r += 1
+    res.cell(r, 2, "Jobs for next year only").font = Font(name="Calibri", bold=True, size=16, color=NAVY)
+    r += 1
+    res.merge_cells(start_row=r, start_column=2, end_row=r, end_column=5)
+    res.cell(r, 2, "Not the full 10 years. Only what this budget will spend.").font = Font(name="Calibri", italic=True, size=11, color="5B6770")
+    r += 1
+    if not jobs:
+        res.cell(r, 2, "No jobs planned for next year.").font = Font(name="Calibri", size=12)
+        r += 1
+    else:
+        for col, text in ((2, "Job"), (3, "Rand")):
+            cell = res.cell(r, col, text)
+            cell.font = Font(name="Calibri", bold=True, size=11, color="FFFFFF")
+            cell.fill = navy_fill
+        res.cell(r, 4).fill = navy_fill
+        res.cell(r, 5).fill = navy_fill
+        r += 1
+        for i, (job, amt) in enumerate(jobs):
+            shade = white if i % 2 == 0 else pale
+            res.cell(r, 2, job).font = Font(name="Calibri", size=12)
+            cell = res.cell(r, 3, amt)
+            cell.number_format = '"R "#,##0.00'
+            cell.font = Font(name="Calibri", bold=True, size=12, color=NAVY)
+            for col in range(2, 6):
+                res.cell(r, col).fill = shade
+            res.row_dimensions[r].height = 22
+            r += 1
+        for col in range(2, 6):
+            res.cell(r, col).fill = dark
+        res.cell(r, 2, "Spent next year").font = Font(name="Calibri", bold=True, size=12, color="FFFFFF")
+        cell = res.cell(r, 3, spent)
+        cell.number_format = '"R "#,##0.00'
+        cell.font = Font(name="Calibri", bold=True, size=12, color="FFFFFF")
+        cell.fill = dark
+        r += 2
+
+    res.cell(r, 2, "What is left").font = Font(name="Calibri", bold=True, size=16, color=NAVY)
+    r += 1
+    roll = [("Start", opening), ("Plus what owners pay", contrib)]
+    if interest > 0.5:
+        roll.append(("Plus interest", interest))
+    if paid_over > 0.5:
+        roll.append(("Plus extra paid into the reserve", paid_over))
+    if spent > 0.5:
+        roll.append(("Less the jobs", spent))
+    for i, (label, amt) in enumerate(roll):
+        shade = white if i % 2 == 0 else pale
+        res.cell(r, 2, label).font = Font(name="Calibri", size=12)
+        cell = res.cell(r, 3, amt)
+        cell.number_format = '"R "#,##0.00'
+        cell.font = Font(name="Calibri", bold=True, size=12, color=NAVY)
+        for col in range(2, 6):
+            res.cell(r, col).fill = shade
+        res.row_dimensions[r].height = 22
+        r += 1
+    for col in range(2, 6):
+        res.cell(r, col).fill = gold
+        res.cell(r, col).border = THIN
+    res.cell(r, 2, "Left at the end of the year").font = Font(name="Calibri", bold=True, size=13, color="0F3052")
+    cell = res.cell(r, 3, left)
+    cell.number_format = '"R "#,##0.00'
+    cell.font = Font(name="Calibri", bold=True, size=14, color="0F3052")
+    cell.fill = gold
+    res.row_dimensions[r].height = 26
+    r += 2
+    res.merge_cells(start_row=r, start_column=2, end_row=r + 1, end_column=5)
+    res.cell(r, 2, "The ordinary levy runs the complex this year.\nThe reserve is saved for the big jobs.").font = Font(name="Calibri", bold=True, size=14, color="0F3052")
+    res.cell(r, 2).alignment = Alignment(wrap_text=True, vertical="center")
+    for rr in (r, r + 1):
+        for col in range(2, 6):
+            res.cell(rr, col).fill = gold
+            res.cell(rr, col).border = THIN
+    res.row_dimensions[r].height = 22
+    res.row_dimensions[r + 1].height = 22
+    res.print_area = f"A1:F{r + 1}"
+
+
 EXCEL_SECTION_KEYS = (
     "levy", "other", "recoveries_other", "fixed", "municipal",
     "expenditure", "rm", "personnel", "tax", "projects",
@@ -4147,7 +4619,7 @@ def generate_excel(state: dict) -> BytesIO:
         sheet.page_margins.left = 0.45
         sheet.page_margins.right = 0.45
         sheet.page_margins.top = 0.4
-        if state.get("show_estimate_note"):
+        if state.get("show_estimate_note") and sheet.title == "BUDGET":
             months = 10
             left = 2
             # Rows 1–2 only. Row 3 is already merged on some sheets, and an overlap makes Excel repair the file.
@@ -5882,6 +6354,8 @@ def generate_excel(state: dict) -> BytesIO:
 
     lock_sheet(res)
 
+    write_agm_pack(wb, state, brand)
+
     # Hidden round-trip sheet so Restore uploads the same numbers we downloaded.
     pack = wb.create_sheet("_DOMUS")
     pack.sheet_state = "hidden"
@@ -5920,6 +6394,7 @@ def generate_excel(state: dict) -> BytesIO:
         "show_gl_col": bool(state.get("show_gl_col", True)),
         "show_monthly": bool(state.get("show_monthly", True)),
         "show_notes": bool(state.get("show_notes", True)),
+        "show_agm_pct": bool(state.get("show_agm_pct", True)),
         "excel_hide": {k: bool(state.get("excel_hide_" + k)) for k in EXCEL_SECTION_KEYS},
     }
     blob = json.dumps(payload, ensure_ascii=False)
@@ -6622,6 +7097,7 @@ def init():
     ss.setdefault("show_gl_col", True)
     ss.setdefault("show_monthly", True)
     ss.setdefault("show_notes", True)
+    ss.setdefault("show_agm_pct", True)
     ss.setdefault("muni_paid_by_reserve", 0.0)
 
 
@@ -8664,7 +9140,7 @@ Type a GL code where the column is shown. The Excel uses the same code.
 A breakdown adds up to the main line. The parts are not added again.
 The reserve contribution, the interest and the jobs stay on the Reserve fund tab.
 The 10-year plan is uploaded on the left, under Info Upload, and the jobs are checked on the Reserve fund tab.
-On the left, **Excel sheet** is Yes or No for the GL code, Monthly and Notes. On Download, **Show % in all the sections** adds the % column. **Show the % on top** puts the ordinary levy % above the meeting block. Then Build Excel file.
+On Download, **Show % in all the sections** adds the % column. **Show the % on top** puts the ordinary levy % above the meeting block. **Show the % on the AGM pack** is only the two short owner pages. Then Build Excel file.
 """)
 
         with st.expander("1. Keep your work", expanded=False):
@@ -8692,7 +9168,7 @@ On the left, **Excel sheet** is Yes or No for the GL code, Monthly and Notes. On
                         "current_monthly_levy", "actual_months", "tax_auto",
                         "levy_approve_mode", "levy_approved_pct", "levy_approved_amount",
                         "deck_copy", "facilities", "muni_paid_by_reserve",
-                        "show_pct", "show_levy_pct", "show_gl_col", "show_monthly", "show_notes",
+                        "show_pct", "show_levy_pct", "show_gl_col", "show_monthly", "show_notes", "show_agm_pct",
                     ):
                         if k in data and data[k] is not None:
                             st.session_state[k] = data[k]
@@ -9991,7 +10467,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
 
     with tabs[9]:
         st.subheader("Download Excel")
-        st.caption("Budget, Reserve, PQ and 10-year plan. Yellow cells are Budgeted Yearly. The levy follows the rand.")
+        st.caption("Budget, Reserve, PQ, 10-year plan and two short AGM pages. Yellow cells are Budgeted Yearly. The levy follows the rand.")
         st.checkbox(
             "Show % in all the sections",
             key="show_pct",
@@ -10012,6 +10488,11 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             key="show_estimate_note",
             help="Adds a notice on the Budget sheet: the Actual column is an estimate, based on 10 months. It does not change the levy.",
         )
+        st.checkbox(
+            "Show the % on the AGM pack",
+            key="show_agm_pct",
+            help="The AGM pack is two short pages for the owners, filled from this complex. Tick this to show the ordinary levy % and the reserve %. Untick it and only the rand is shown. It does not change the levy.",
+        )
         if not st.session_state.complex_name:
             st.warning("Type the complex name in the sidebar first.")
         elif st.button("Build Excel file", type="primary"):
@@ -10020,6 +10501,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.session_state["_xlsx_pct"] = bool(st.session_state.get("show_pct"))
             st.session_state["_xlsx_levy_pct"] = bool(st.session_state.get("show_levy_pct"))
             st.session_state["_xlsx_note"] = bool(st.session_state.get("show_estimate_note"))
+            st.session_state["_xlsx_agm_pct"] = bool(st.session_state.get("show_agm_pct", True))
             st.session_state["_xlsx_gl"] = bool(st.session_state.get("show_gl_col", True))
             st.session_state["_xlsx_monthly"] = bool(st.session_state.get("show_monthly", True))
             st.session_state["_xlsx_notes"] = bool(st.session_state.get("show_notes", True))
@@ -10045,6 +10527,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.session_state.get("_xlsx_pct") != bool(st.session_state.get("show_pct"))
             or st.session_state.get("_xlsx_levy_pct") != bool(st.session_state.get("show_levy_pct"))
             or st.session_state.get("_xlsx_note") != bool(st.session_state.get("show_estimate_note"))
+            or st.session_state.get("_xlsx_agm_pct") != bool(st.session_state.get("show_agm_pct", True))
             or st.session_state.get("_xlsx_gl") != bool(st.session_state.get("show_gl_col", True))
             or st.session_state.get("_xlsx_monthly") != bool(st.session_state.get("show_monthly", True))
             or st.session_state.get("_xlsx_notes") != bool(st.session_state.get("show_notes", True))
