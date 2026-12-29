@@ -8656,14 +8656,14 @@ Other income is shown. It does not lower the ordinary levy, and it is not in the
 A municipal recovery is typed under Recovery income, with a GL code and Comes off. It comes off the city bill. It is not added as income.
 A fixed charge is a set monthly amount, the same for every unit. Pick Comes off. If that is blank, the amount is not used. The supplier bill stays. Only the part owners are not already paying goes into the ordinary levy. Insurance on the owner invoice is a fixed charge: name it, type the amount, and Comes off the insurance cost. If insurance stays inside the ordinary levy, leave it on Expenditure only.
 CSOS is always calculated. There is no tick. It is 2% of (that unit's monthly admin levy minus R500), maximum R40 a month. The admin levy is that unit's share of the ordinary levy by ratio.
-The meeting choice is not on this tab. The levy on the screen is what the costs need. Use After the meeting when the meeting chooses something else.
+The meeting choice is not on this screen. The levy shown is what the costs need.
 
 ### The other tabs
 Municipal, expenditure, repairs, personnel, tax and special projects: type the amounts, then Save.
 Type a GL code where the column is shown. The Excel uses the same code.
 A breakdown adds up to the main line. The parts are not added again.
 The reserve contribution, the interest and the jobs stay on the Reserve fund tab.
-Then **10-year plan**, **Notes for the PR**, and **After the meeting**, in that order.
+The 10-year plan is uploaded on the left, under Info Upload, and the jobs are checked on the Reserve fund tab.
 On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly, Notes, the levy increase % and the estimate notice. Then open Download and Build Excel file.
 """)
 
@@ -9001,11 +9001,11 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
     tabs = st.tabs([
         "Income", "Municipal", "Expenditure",
         "Repair & Maintenance", "Personnel", "Tax", "Special projects", "Reserve fund",
-        "10-year plan", "Notes for the PR", "After the meeting", "PQ / Levies", "Download",
+        "PQ / Levies", "Download",
         "Budget Explanation",
     ])
 
-    with tabs[13]:
+    with tabs[10]:
         st.subheader("Budget Explanation")
         st.markdown(
             "There are **two budgets**. They are worked out apart, and the two percentages are **not added together**."
@@ -9077,18 +9077,12 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
         r3.metric("Reserve fund %", f"{_res_pct * 100:.1f}%")
         st.caption("The percentage is (this year − last year) ÷ last year, on the reserve contribution only.")
         st.markdown("""
-**Reserve fund.** Type this year’s contribution here. Owners pay it as its own line: by each unit’s PQ, or the same amount for every unit. It is never inside the ordinary levy. The opening balance is the first day of the actual year. Interest on the reserve account is added here. Interest on the main account stays under Other income.
-
-**10-year plan.** The jobs the reserve pays, year by year. Spent in the actual year comes off the reserve. The budget year’s jobs are this year’s plan. They do not go into the ordinary levy.
+**Reserve fund.** Type this year’s contribution here. Owners pay it as its own line: by each unit’s PQ, or the same amount for every unit. It is never inside the ordinary levy. The opening balance is the first day of the actual year. Interest on the reserve account is added here. Interest on the main account stays under Other income. The 10-year jobs are on this same tab: what was budgeted and spent in the current year, then the budgeted year. Spent comes off the reserve. The budgeted year does not go into the ordinary levy. Upload the plan on the left, under Info Upload.
 """)
         st.divider()
         st.markdown("### Where you use both")
         st.markdown("""
 **PQ / Levies.** The ordinary levy is split by Ratio. The reserve is split by PQ. CSOS is worked out per unit. If every unit pays the same, say so on the left instead of loading a file.
-
-**Notes for the PR.** A short note of this budget for the portfolio manager. It does not change a figure.
-
-**After the meeting.** A copy only. The other tabs stay as they are. The levy becomes what the meeting agreed, and only Repairs and Maintenance moves so the two sides match. The reserve is not changed here.
 
 **Download.** Builds the Excel. Yellow cells are the rands. Build it again after you change a figure, or after you tick a section off the sheet.
 """)
@@ -9780,7 +9774,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         )
         st.caption("The opening box is the first day of the Actual year, not the year-end closing and not the balance today. Interest is added on its own line. It is not already inside the opening. Spent is what was paid. The plan for the budget year is not taken off the actual year.")
 
-    with tabs[11]:
+    with tabs[8]:
         st.subheader("PQ / levy schedule")
         st.caption("Levies use Ratio. The reserve uses PQ. If the file has only one column, both use it, and the message says so. Both columns should add to 1.")
         pq_here = st.file_uploader(
@@ -9929,7 +9923,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             else:
                 st.caption("Type the current ordinary levy on the left to fill Pay now. It does not change the budget.")
 
-    with tabs[8]:
+    if False:
         st.subheader("10-year maintenance plan")
         st.caption(
             "Upload and paste are on the left. Check or type the plan in this grid, including the year headings. "
@@ -10010,10 +10004,10 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.success(f"Saved {len(kept)} projects. The Reserve fund tab and the reserve sheet use this plan. Deleted rows stay deleted.")
             st.rerun()
 
-    with tabs[9]:
+    if False:
         show_pr_notes(st.session_state)
 
-    with tabs[12]:
+    with tabs[9]:
         st.subheader("Download Excel")
         st.caption("Budget, Reserve, PQ and 10-year plan. Yellow cells are Budgeted Yearly. Type the rand. The levy follows the rand.")
         st.caption("To show or hide a column, open Excel sheet on the left and click Yes or No. To leave a whole section off, such as Other Income, tick Do not show this section on the Excel sheet under that section. Then Build Excel file.")
@@ -10067,7 +10061,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
 
-    with tabs[10]:
+    if False:
         st.subheader("After the meeting")
         st.caption(
             "This does not change the other tabs. It builds a copy. "
