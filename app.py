@@ -3990,6 +3990,11 @@ def _fix_logo_links(bio: BytesIO) -> BytesIO:
     return out
 
 
+EXCEL_SECTION_KEYS = (
+    "levy", "other", "recoveries_other", "fixed", "municipal",
+    "expenditure", "rm", "personnel", "tax", "projects",
+)
+
 def generate_excel(state: dict) -> BytesIO:
     state["has_master_hoa"] = False
     apply_levy_lines(state)
@@ -4205,6 +4210,13 @@ def generate_excel(state: dict) -> BytesIO:
 
     r = 14
     section_start = None
+
+    def conceal(key, start):
+        """Leave the rows in the file so the levy formulas still work, but do not show them."""
+        if not state.get("excel_hide_" + key):
+            return
+        for rr in range(start, r):
+            ws.row_dimensions[rr].hidden = True
     block_last = 8
 
     def bar(title):
@@ -4522,19 +4534,25 @@ def generate_excel(state: dict) -> BytesIO:
         r += 2
         return row_n
 
+    mark = r
     bar("LEVY INCOME")
     hdr()
     levy_items = [it for it in (s.get("levy") or []) if family(it.get("desc") or "") != "reserve"]
     a, b = write(levy_items)
     inc_tot = tot("TOTAL LEVY INCOME", a, b)
+    conceal("levy", mark)
+    mark = r
     bar("OTHER INCOME")
     hdr()
     a, b = write(list(s.get("other") or []), track_interest=True)
     tot("TOTAL OTHER INCOME", a, b)
+    conceal("other", mark)
+    mark = r
     bar("RECOVERY INCOME")
     hdr()
     a, b = write(list(s.get("recoveries_other") or []), claim_col=True)
     tot("TOTAL RECOVERY INCOME", a, b)
+    conceal("recoveries_other", mark)
     hoa_tot = None
     if state.get("has_master_hoa"):
         bar("Recoveries on HOA Costs")
@@ -4549,6 +4567,7 @@ def generate_excel(state: dict) -> BytesIO:
         and not re.search(r"paid by the reserve|already paid|shortfall|what the complex pays|why the complex", x.get("desc") or "", re.I)
     ]
     muni_rec = [x for x in (s.get("municipal") or []) if is_muni_recovery(x.get("desc") or "", x.get("is_recovery"))]
+    mark = r
     bar("Recoveries on Utilities")
     hdr()
     a, b = write(muni_rec, recovery_as_income=True)
@@ -4612,6 +4631,7 @@ def generate_excel(state: dict) -> BytesIO:
         r += 1
     outline(muni_box, r - 1)
     r += 1
+    conceal("municipal", mark)
     def write_actual_after_recoveries(label, total_row, items):
         nonlocal r
         names = {norm(it.get("desc") or "") for it in items}
@@ -4632,6 +4652,7 @@ def generate_excel(state: dict) -> BytesIO:
         fml(ws.cell(r, 4), f"MAX(0,D{total_row}-" + "-".join(refs) + ")", RED)
         r += 2
 
+    mark = r
     bar("EXPENDITURE")
     hdr()
     exp_items = list(s.get("expenditure") or [])
@@ -4642,6 +4663,8 @@ def generate_excel(state: dict) -> BytesIO:
     write_bucket["name"] = "expenditure"
     a, b = write(exp_items, in_levy=True, owner_box=True, reserve_col=True, mains=exp_mains, l_rows=exp_l)
     exp_tot = tot("TOTAL EXPENDITURE", a, b, exp_mains or None)
+    conceal("expenditure", mark)
+    mark = r
     bar("REPAIR AND MAINTENANCE")
     hdr()
     rm_from = len(reserve_mark_rows)
@@ -4651,22 +4674,27 @@ def generate_excel(state: dict) -> BytesIO:
     a, b = write(s.get("rm") or [], in_levy=True, owner_box=True, reserve_col=True, mains=rm_mains, l_rows=rm_l)
     rm_mark_rows = reserve_mark_rows[rm_from:]
     rm_tot = tot("Total Repair and Maintenance", a, b, rm_mains or None)
+    conceal("rm", mark)
 
     def yes_sum(rows) -> str:
         if not rows:
             return "0"
         return "+".join(f"N(J{n})" for n in rows)
 
+    mark = r
     bar("PERSONNEL")
     hdr()
     write_bucket["name"] = "personnel"
     a, b = write(s.get("personnel") or [], in_levy=True, reserve_col=True)
     per_tot = tot("Total Personnel Expenses", a, b)
+    conceal("personnel", mark)
+    mark = r
     bar("INCOME TAX")
     hdr()
     write_bucket["name"] = "tax"
     a, b = write(s.get("tax") or [], in_levy=True, reserve_col=True)
     tax_tot = tot("TOTAL TAX", a, b)
+    conceal("tax", mark)
     if state.get("special_in_ordinary"):
         bar("10 YEAR MAINTENANCE PROJECTS")
         labs = ["Description", "GL Code", "Spent last year", "", "Next year", "Monthly", "Comments / Notes"]
@@ -4681,22 +4709,25 @@ def generate_excel(state: dict) -> BytesIO:
         tot("Total 10-year maintenance projects", a, b)
     proj_items = [x for x in (s.get("projects") or []) if isinstance(x, dict)]
     if proj_items:
+        mark = r
         bar("SPECIAL PROJECTS")
         hdr()
         write_bucket["name"] = "projects"
         a, b = write(proj_items, in_levy=True)
         tot("TOTAL SPECIAL PROJECTS", a, b)
+        conceal("projects", mark)
     charged = [
         x for x in (s.get("fixed") or [])
         if float(x.get("yearly") or 0) > 0.5
         and (x.get("claim_against") or "").strip()
-        and "insur" not in (x.get("desc") or "").lower()
     ]
     if charged:
+        mark = r
         bar("EQUAL CHARGES BILLED TO OWNERS (same rand each unit)")
         hdr()
         a, b = write(charged)
         tot("TOTAL EQUAL CHARGES", a, b)
+        conceal("fixed", mark)
 
     for cost_r, fixed_descs, rec_descs, deduct, bucket in cover_pending:
         fixed_refs = [f"N(F{named_rows[d]})" for d in fixed_descs if d in named_rows]
@@ -4742,7 +4773,7 @@ def generate_excel(state: dict) -> BytesIO:
             if rowno:
                 extra_off.append(f"N(F{rowno})")
     for it in s.get("fixed") or []:
-        if abs(float(it.get("yearly") or 0)) < 0.5 or "insur" in (it.get("desc") or "").lower():
+        if abs(float(it.get("yearly") or 0)) < 0.5:
             continue
         against = norm(it.get("claim_against") or "")
         if against and against in muni_cost_names:
@@ -5749,6 +5780,7 @@ def generate_excel(state: dict) -> BytesIO:
         "show_gl_col": bool(state.get("show_gl_col", True)),
         "show_monthly": bool(state.get("show_monthly", True)),
         "show_notes": bool(state.get("show_notes", True)),
+        "excel_hide": {k: bool(state.get("excel_hide_" + k)) for k in EXCEL_SECTION_KEYS},
     }
     blob = json.dumps(payload, ensure_ascii=False)
     # Excel cell cap is 32767; split across rows if needed.
@@ -6579,6 +6611,12 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
     st.subheader(title)
     if help_text:
         st.caption(help_text)
+    if key in EXCEL_SECTION_KEYS:
+        st.checkbox(
+            "Do not show this section on the Excel sheet",
+            key=f"excel_hide_{key}",
+            help="Tick this and the section is left off the Excel. The figures stay in the app and still count. Build the Excel again after you tick it.",
+        )
     items = list(st.session_state.sections.get(key) or [])
     hidden_reserve = []
     if key == "levy":
@@ -8473,6 +8511,7 @@ The reserve is on the PQ. CSOS is worked out per unit. A boat levy, or any other
 
 ### Income
 Levy income does not lower the ordinary levy. Another levy keeps its own %.
+Tick **Do not show this section on the Excel sheet** under a section, such as Other Income, when that block must stay off the Excel. The figures stay in the app and still count.
 Other income is shown. It does not lower the ordinary levy, and it is not in the surplus.
 A municipal recovery is typed under Recovery income, with a GL code and Comes off. It comes off the city bill. It is not added as income.
 A fixed charge is a set monthly amount, the same for every unit. Pick Comes off. If that is blank, the amount is not used. The supplier bill stays. Only the part owners are not already paying goes into the ordinary levy. Insurance on the owner invoice is a fixed charge: name it, type the amount, and Comes off the insurance cost. If insurance stays inside the ordinary levy, leave it on Expenditure only.
@@ -8516,6 +8555,9 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
                     ):
                         if k in data and data[k] is not None:
                             st.session_state[k] = data[k]
+                    for hk, hv in (data.get("excel_hide") or {}).items():
+                        if hk in EXCEL_SECTION_KEYS:
+                            st.session_state[f"excel_hide_{hk}"] = bool(hv)
                     apply_levy_lines(st.session_state)
                     n_lines = sum(len(v) for v in st.session_state.sections.values())
                     st.session_state.msg = f"Budget restored ({n_lines} lines). Nothing was started over."
@@ -8888,7 +8930,7 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
         section_form(
             "other",
             "Other Income",
-            "Rental, interest, penalties and the like. Shown on the sheet. It does not lower the ordinary levy, and it is not part of the surplus. Type the GL code, then Save.",
+            "Rental, interest, penalties and the like. It does not lower the ordinary levy, and it is not part of the surplus. Tick the box above if it must stay off the Excel. Type the GL code, then Save.",
             income=True,
         )
         st.divider()
@@ -9716,7 +9758,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
     with tabs[11]:
         st.subheader("Download Excel")
         st.caption("Budget, Reserve, PQ and 10-year plan. Yellow cells are Budgeted Yearly. Type the rand. The levy follows the rand.")
-        st.caption("To show or hide a column, open Excel sheet on the left and click Yes or No. Then Build Excel file.")
+        st.caption("To show or hide a column, open Excel sheet on the left and click Yes or No. To leave a whole section off, such as Other Income, tick Do not show this section on the Excel sheet under that section. Then Build Excel file.")
         if not st.session_state.complex_name:
             st.warning("Type the complex name in the sidebar first.")
         elif st.button("Build Excel file", type="primary"):
@@ -9728,6 +9770,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.session_state["_xlsx_gl"] = bool(st.session_state.get("show_gl_col", True))
             st.session_state["_xlsx_monthly"] = bool(st.session_state.get("show_monthly", True))
             st.session_state["_xlsx_notes"] = bool(st.session_state.get("show_notes", True))
+            st.session_state["_xlsx_hide"] = tuple(bool(st.session_state.get("excel_hide_" + k)) for k in EXCEL_SECTION_KEYS)
             st.session_state["_xlsx_decision"] = (
                 st.session_state.get("levy_approve_mode") or "costs",
                 round(float(st.session_state.get("levy_approved_pct") or 0), 4),
@@ -9752,10 +9795,11 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             or st.session_state.get("_xlsx_gl") != bool(st.session_state.get("show_gl_col", True))
             or st.session_state.get("_xlsx_monthly") != bool(st.session_state.get("show_monthly", True))
             or st.session_state.get("_xlsx_notes") != bool(st.session_state.get("show_notes", True))
+            or st.session_state.get("_xlsx_hide") != tuple(bool(st.session_state.get("excel_hide_" + k)) for k in EXCEL_SECTION_KEYS)
             or st.session_state.get("_xlsx_decision") != decision_now
         )
         if stale:
-            st.info("The levy choice changed. Click Build Excel file again, then download. The file already waiting is the previous one.")
+            st.info("A sheet choice changed. Click Build Excel file again, then download. The file already waiting is the previous one.")
         elif built:
             name = re.sub(r"\s+", "_", st.session_state.complex_name)
             st.download_button(
