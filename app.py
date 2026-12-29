@@ -8625,8 +8625,7 @@ def main():
 5. **Excel sheet.** Yes or No for each column: GL code, %, Monthly, Notes, the levy increase % and the estimate notice. No hides it on the Excel. The levy does not change.
 
 ### Budget Explanation
-Ordinary levy only. The percentage is (this year minus last year) divided by last year. The rand sets the %. The % does not set the rand.
-The reserve is on the PQ. CSOS is worked out per unit. A boat levy, or any other levy, is income. None of those is in this %.
+Two budgets, kept apart. The ordinary levy is one. The reserve fund is the other. The two percentages are not added together. Each tab is explained there.
 
 ### Income
 Levy income does not lower the ordinary levy. Another levy keeps its own %.
@@ -8986,10 +8985,8 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
 
     with tabs[13]:
         st.subheader("Budget Explanation")
-        st.caption(
-            "Ordinary levy only. The reserve fund is split by PQ and is not in this table. "
-            "CSOS is worked out per unit and is not in this percentage. "
-            "A boat levy, or any other levy, is income. It is not in this percentage."
+        st.markdown(
+            "There are **two budgets**. They are worked out apart, and the two percentages are **not added together**."
         )
         _s = st.session_state
         _last = ordinary_actual(_s)
@@ -9017,6 +9014,8 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
         _this = ordinary_total(_s)
         _up = _this - _last if _last > 0.5 else _this
         _pct = (_up / _last) if _last > 0.5 else 0.0
+        st.markdown("### Normal budget")
+        st.caption("This is the ordinary levy. It is what the costs need. The reserve fund is not in this total, and it is not in this %.")
         st.metric("Last year’s ordinary levy", money(_last))
         st.dataframe(
             pd.DataFrame([{"What it is": name, "Amount": money(amount)} for name, amount in _rows if abs(amount) > 0.5 or name.startswith("Municipal")]),
@@ -9026,8 +9025,51 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
         c1, c2, c3 = st.columns(3)
         c1.metric("This year’s ordinary levy", money(_this))
         c2.metric("Increase", money(_up))
-        c3.metric("Increase %", f"{_pct * 100:.1f}%")
-        st.caption("The percentage is (this year − last year) ÷ last year. It follows the rand. It does not set the rand.")
+        c3.metric("Ordinary levy %", f"{_pct * 100:.1f}%")
+        st.caption("The percentage is (this year − last year) ÷ last year. The rand sets the %. The % does not set the rand.")
+        st.markdown("""
+**Income.** Levy income is the ordinary levy, CSOS and any other levy, such as a boathouse. The ordinary levy follows the costs. You do not type it, and nothing on that list lowers it. Another levy keeps its own %. CSOS is always 2% of (that unit’s monthly admin levy minus R500), maximum R40 a month. It is not in this %. Other income is rental, interest and penalties. It does not lower the levy and it is not in the surplus. Recovery income is what owners pay back, including electricity, water, sewerage and refuse. That comes off the city bill. It is not added as income. A fixed monthly charge is the same rand for every unit. Pick Comes off. If that is blank, the amount is not used.
+
+**Municipal.** The city bill only. Recovered electricity, water, sewerage and refuse are typed under Recovery income. They are subtracted here. They are not listed again.
+
+**Expenditure.** Management, insurance, security and the other running costs. Budgeted yearly is the full bill. A cost recovery, or a rand the reserve pays, comes off that line.
+
+**Repair & Maintenance.** Jobs that sit in the ordinary levy. Not the 10-year plan. An insurance payout or a cost recovery comes off the job. A rand funded by the reserve is left out of the levy.
+
+**Personnel.** Salaries and wages. A rand funded by the reserve is left out of the levy.
+
+**Tax.** Tax on other income, not on the levies. The first R50,000 is free. The rest is at 27%, unless you type the tax yourself.
+
+**Special projects.** Jobs that cannot wait. They are inside the ordinary levy. They are not the reserve fund and not the 10-year plan.
+""")
+        _res_last = last_reserve_paid(_s)
+        _res_this = reserve_contribution(_s)
+        _res_up = _res_this - _res_last if _res_last > 0.5 else _res_this
+        _res_pct = (_res_up / _res_last) if _res_last > 0.5 else 0.0
+        st.divider()
+        st.markdown("### Reserve fund budget")
+        st.caption("This is the savings account. It is not part of the ordinary levy. Its % stands on its own. Do not add it to the ordinary levy %.")
+        r1, r2, r3 = st.columns(3)
+        r1.metric("Collected last year", money(_res_last))
+        r2.metric("This year’s contribution", money(_res_this))
+        r3.metric("Reserve fund %", f"{_res_pct * 100:.1f}%")
+        st.caption("The percentage is (this year − last year) ÷ last year, on the reserve contribution only.")
+        st.markdown("""
+**Reserve fund.** Type this year’s contribution here. Owners pay it as its own line: by each unit’s PQ, or the same amount for every unit. It is never inside the ordinary levy. The opening balance is the first day of the actual year. Interest on the reserve account is added here. Interest on the main account stays under Other income.
+
+**10-year plan.** The jobs the reserve pays, year by year. Spent in the actual year comes off the reserve. The budget year’s jobs are this year’s plan. They do not go into the ordinary levy.
+""")
+        st.divider()
+        st.markdown("### Where you use both")
+        st.markdown("""
+**PQ / Levies.** The ordinary levy is split by Ratio. The reserve is split by PQ. CSOS is worked out per unit. If every unit pays the same, say so on the left instead of loading a file.
+
+**Notes for the PR.** A short note of this budget for the portfolio manager. It does not change a figure.
+
+**After the meeting.** A copy only. The other tabs stay as they are. The levy becomes what the meeting agreed, and only Repairs and Maintenance moves so the two sides match. The reserve is not changed here.
+
+**Download.** Builds the Excel. Yellow cells are the rands. Build it again after you change a figure, or after you tick a section off the sheet.
+""")
 
     with tabs[0]:
         st.info("Ordinary levies update when you save the cost sections. The reserve contribution is on the Reserve fund tab. It is not a row in this list.")
