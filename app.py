@@ -8477,7 +8477,7 @@ def main():
 13. **How owners pay the reserve.** An extra line split by each unit's PQ, or the same amount for every unit. It is never inside the ordinary levy.
 14. **10-year plan.** Upload or paste it here. Check the grid on the 10-year plan tab, then Save.
 
-### Why the levy is this amount
+### Budget Explanation
 Ordinary levy only. The percentage is (this year minus last year) divided by last year. The rand sets the %. The % does not set the rand.
 The reserve is on the PQ. CSOS is worked out per unit. A boat levy, or any other levy, is income. None of those is in this %.
 
@@ -8827,13 +8827,14 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
         st.success(st.session_state.msg)
 
     tabs = st.tabs([
-        "Why the levy is this amount", "Income", "Municipal", "Expenditure",
+        "Income", "Municipal", "Expenditure",
         "Repair & Maintenance", "Personnel", "Tax", "Special projects", "Reserve fund",
         "10-year plan", "PQ / Levies", "Notes for the PR", "Download", "After the meeting",
+        "Budget Explanation",
     ])
 
-    with tabs[0]:
-        st.subheader("Why the levy is this amount")
+    with tabs[13]:
+        st.subheader("Budget Explanation")
         st.caption(
             "Ordinary levy only. The reserve fund is split by PQ and is not in this table. "
             "CSOS is worked out per unit and is not in this percentage. "
@@ -8877,7 +8878,7 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
         c3.metric("Increase %", f"{_pct * 100:.1f}%")
         st.caption("The percentage is (this year − last year) ÷ last year. It follows the rand. It does not set the rand.")
 
-    with tabs[1]:
+    with tabs[0]:
         st.info("Ordinary levies update when you save the cost sections. The reserve contribution is on the Reserve fund tab. It is not a row in this list.")
         if st.session_state.pq:
             own = scheme_csos_yearly(st.session_state, approved_ordinary(st.session_state))
@@ -8923,7 +8924,7 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
             "Do not put insurance here. Do not put a municipal recovery here.",
         )
 
-    with tabs[2]:
+    with tabs[1]:
         ag, ar = municipal_split(st.session_state, "actual")
         yg, yr = municipal_split(st.session_state, "yearly")
         st.markdown("**Last year — add the Actual column like this**")
@@ -9034,7 +9035,7 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
             move=True,
         )
 
-    with tabs[3]:
+    with tabs[2]:
         section_form(
             "expenditure",
             "Expenditure",
@@ -9051,7 +9052,7 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
         )
         subs_editor("expenditure")
 
-    with tabs[4]:
+    with tabs[3]:
         over_pay = [
             it for it in (st.session_state.sections.get("rm") or [])
             if float(it.get("insurance") or 0) > float(it.get("yearly") or 0) + 0.5
@@ -9092,7 +9093,7 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
         )
         subs_editor("rm")
 
-    with tabs[5]:
+    with tabs[4]:
         section_form(
             "personnel",
             "Personnel",
@@ -9104,7 +9105,7 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
             move=True,
         )
 
-    with tabs[6]:
+    with tabs[5]:
         other_inc, tax_est = estimate_income_tax(st.session_state)
         st.subheader("Income tax")
         st.markdown(
@@ -9189,7 +9190,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             move=True,
         )
 
-    with tabs[7]:
+    with tabs[6]:
         section_form(
             "projects",
             "Special projects",
@@ -9200,7 +9201,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             move=True,
         )
 
-    with tabs[8]:
+    with tabs[7]:
         st.subheader("Reserve fund budget")
         st.caption(
             "This is the savings account. It is not Levy Income. "
@@ -9491,7 +9492,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         )
         st.caption("The opening box is the first day of the Actual year, not the year-end closing and not the balance today. Interest is added on its own line. It is not already inside the opening. Spent is what was paid. The plan for the budget year is not taken off the actual year.")
 
-    with tabs[10]:
+    with tabs[9]:
         st.subheader("PQ / levy schedule")
         st.caption("Levies use Ratio. The reserve uses PQ. If the file has only one column, both use it, and the message says so. Both columns should add to 1.")
         pq_here = st.file_uploader(
@@ -9640,7 +9641,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             else:
                 st.caption("Type the current ordinary levy on the left to fill Pay now. It does not change the budget.")
 
-    with tabs[9]:
+    with tabs[8]:
         st.subheader("10-year maintenance plan")
         st.caption(
             "Upload and paste are on the left. Check or type the plan in this grid, including the year headings. "
@@ -9721,10 +9722,10 @@ Confirm the dates and the amount with the auditor or tax practitioner.
             st.success(f"Saved {len(kept)} projects. The Reserve fund tab and the reserve sheet use this plan. Deleted rows stay deleted.")
             st.rerun()
 
-    with tabs[11]:
+    with tabs[10]:
         show_pr_notes(st.session_state)
 
-    with tabs[12]:
+    with tabs[11]:
         st.subheader("Download Excel")
         st.caption("Budget, Reserve, PQ and 10-year plan. Special projects that must be done now are on the Budget sheet, inside the levy. Yellow cells are Budgeted Yearly. Type the rand. The levy follows the rand.")
         st.markdown("**On the Excel sheet**")
@@ -9795,7 +9796,7 @@ Confirm the dates and the amount with the auditor or tax practitioner.
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
 
-    with tabs[13]:
+    with tabs[12]:
         st.subheader("After the meeting")
         st.caption(
             "This does not change the other tabs. It builds a copy. "
