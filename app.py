@@ -8465,6 +8465,7 @@ def main():
 2. **Complex Info.** The name, the logo and the financial year. The logo sits on the left of the Excel. Domus stays on the right. Restore does not keep the picture, so upload it again.
 3. **Info Upload.** Every PDF and Excel: the financial statement, WeConnectU Actual vs Budget, the PQ file, the reserve file, and the 10-year plan. If every unit pays the same, type the number of units here instead of a PQ file.
 4. **Financial.** The current ordinary levy for one month, the months in the Actual column, the reserve opening balance, what was collected, and how owners pay the reserve.
+5. **Excel sheet.** Yes or No for each column: GL code, %, Monthly, Notes, the levy increase % and the estimate notice. No hides it on the Excel. The levy does not change.
 
 ### Budget Explanation
 Ordinary levy only. The percentage is (this year minus last year) divided by last year. The rand sets the %. The % does not set the rand.
@@ -8483,7 +8484,7 @@ Municipal, expenditure, repairs, personnel, tax and special projects: type the a
 Type a GL code where the column is shown. The Excel uses the same code.
 A breakdown adds up to the main line. The parts are not added again.
 The reserve contribution, the interest and the jobs stay on the Reserve fund tab.
-On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns. Then Build Excel file.
+On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly, Notes, the levy increase % and the estimate notice. Then open Download and Build Excel file.
 """)
 
         with st.expander("1. Keep your work", expanded=False):
@@ -8772,6 +8773,44 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
             box_help("bill")
             st.caption("The reserve is never inside the ordinary levy.")
 
+        def _excel_yes_no(label, key, default=True, help_text=None):
+            cur = st.session_state.get(key, default)
+            if cur not in (True, False):
+                st.session_state[key] = default if key not in st.session_state else bool(cur)
+            elif key not in st.session_state:
+                st.session_state[key] = default
+            st.radio(
+                label,
+                [True, False],
+                format_func=lambda v: "Yes" if v else "No",
+                horizontal=True,
+                key=key,
+                help=help_text,
+            )
+
+        with st.expander("5. Excel sheet", expanded=False):
+            st.caption("Yes shows that column on the Excel. No hides it. This does not change the levy.")
+            _excel_yes_no("Show the GL code on the Excel sheet?", "show_gl_col", True)
+            _excel_yes_no(
+                "Show the % column on the Excel sheet?",
+                "show_pct",
+                False,
+                "The % is worked out from Actual and Budgeted yearly. Changing the yellow rand changes the %. Typing a % does not change the rand.",
+            )
+            _excel_yes_no("Show Monthly on the Excel sheet?", "show_monthly", True)
+            _excel_yes_no("Show Notes on the Excel sheet?", "show_notes", True)
+            _excel_yes_no(
+                "Show the ordinary levy increase % on the Excel sheet?",
+                "show_levy_pct",
+                False,
+                "Puts the ordinary levy % above the meeting block on the Budget sheet only. The reserve % stays on the Reserve sheet.",
+            )
+            _excel_yes_no(
+                "Show the estimate notice on the Excel sheet?",
+                "show_estimate_note",
+                False,
+                "Adds a notice by the logo. It says the Actual totals are estimates, using the months typed under Financial.",
+            )
 
     if st.session_state.msg:
         st.success(st.session_state.msg)
@@ -9676,27 +9715,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
 
     with tabs[11]:
         st.subheader("Download Excel")
-        st.caption("Budget, Reserve, PQ and 10-year plan. Special projects that must be done now are on the Budget sheet, inside the levy. Yellow cells are Budgeted Yearly. Type the rand. The levy follows the rand.")
-        st.markdown("**On the Excel sheet**")
-        st.caption("One list for the budget sheet. These ticks do not change the levy.")
-        st.checkbox("GL code", key="show_gl_col")
-        st.checkbox(
-            "% column",
-            key="show_pct",
-            help="Shows the % next to each line. It is worked out from Actual and Budgeted yearly. Changing the yellow rand changes the %. Typing a % does not change the rand.",
-        )
-        st.checkbox("Monthly", key="show_monthly")
-        st.checkbox("Notes", key="show_notes")
-        st.checkbox(
-            "Show the ordinary levy increase %",
-            key="show_levy_pct",
-            help="Puts the ordinary levy % above the meeting block on the Budget sheet only. The reserve % is on the Reserve sheet, in the same place above its own meeting block. They are not on the same page.",
-        )
-        st.checkbox(
-            "Actuals are estimates — show the notice next to the logo",
-            key="show_estimate_note",
-            help="Adds a large notice on the sheets. It says the Actual totals are estimates, using the months typed on the left. Ten months means the next two months may still change the totals.",
-        )
+        st.caption("Budget, Reserve, PQ and 10-year plan. Yellow cells are Budgeted Yearly. Type the rand. The levy follows the rand.")
+        st.caption("To show or hide a column, open Excel sheet on the left and click Yes or No. Then Build Excel file.")
         if not st.session_state.complex_name:
             st.warning("Type the complex name in the sidebar first.")
         elif st.button("Build Excel file", type="primary"):
