@@ -688,8 +688,6 @@ def matching_fixed_lines(state: dict, desc: str) -> list:
     for r in (state.get("sections") or {}).get("fixed") or []:
         if float(r.get("yearly") or 0) < 0.5:
             continue
-        if "insur" in (r.get("desc") or "").lower():
-            continue
         against = norm(r.get("claim_against") or "")
         if not against or against != target or against in muni_names:
             continue
@@ -1470,7 +1468,11 @@ def pq_bill_lines(state: dict) -> list:
         for r in s.get("hoa_income", []):
             if float(r.get("yearly") or 0) or float(r.get("actual") or 0):
                 add(r["desc"], r.get("yearly"))
-    if insurance_on_pq(state):
+    fixed_ins = any(
+        float(r.get("yearly") or 0) > 0.5 and "insur" in (r.get("desc") or "").lower()
+        for r in s.get("fixed") or []
+    )
+    if insurance_on_pq(state) and not fixed_ins:
         add("Insurance", insurance_bill_amount(state))
     for r in s.get("levy", []):
         if family(r["desc"]) == "reserve" and not reserve_inside_levy(state) and (float(r.get("yearly") or 0) or float(r.get("actual") or 0)):
@@ -1490,8 +1492,7 @@ def pq_bill_lines(state: dict) -> list:
         y = float(r.get("yearly") or 0)
         if y < 0.5:
             continue
-        d = (r.get("desc") or "").lower()
-        if "insur" in d or not (r.get("claim_against") or "").strip():
+        if not (r.get("claim_against") or "").strip():
             continue
         add(r.get("desc") or "Extra charge", y, "equal")
     return out
@@ -6664,7 +6665,7 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
                 "Comes off this cost": st.column_config.SelectboxColumn(
                     "Comes off this cost",
                     options=cost_names,
-                    help="Pick the cost this comes off. Blank is not used. A recovery and a fixed charge can come off the same bill, once each. Do not put insurance here.",
+                    help="Pick the cost this comes off. Blank is not used. A recovery and a fixed charge can come off the same bill, once each. Insurance on the owner invoice is a fixed charge, and Comes off the insurance cost.",
                 ),
                 "Funded by reserve": st.column_config.NumberColumn(
                     "Funded by reserve",
@@ -6793,13 +6794,13 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
             if float(r.get("yearly") or 0) < 0.5:
                 continue
             against = (r.get("claim_against") or "").strip()
-            if not against or "insur" in (r.get("desc") or "").lower():
+            if not against:
                 continue
             used[against] = used.get(against, 0.0) + float(r.get("yearly") or 0)
         if used:
             st.caption("Comes off these costs, so that rand is not in the ordinary levy again: " + "; ".join(f"{name} {money(amt)}" for name, amt in used.items()) + ".")
         else:
-            st.caption("Pick Comes off, then Save. A blank line is not used. Do not put insurance here. Insurance is chosen once, on the left.")
+            st.caption("Pick Comes off, then Save. A blank line is not used. Insurance on the owner invoice is typed here, and Comes off the insurance cost.")
     else:
         if key in ("expenditure", "rm", "personnel", "tax", "projects"):
             off_bits = []
@@ -6831,8 +6832,12 @@ def section_form(key: str, title: str, help_text: str, rm: bool = False, recover
                 if full - kept > 0.5:
                     left.append(f"{it.get('desc')} {money(full - kept)}")
             extra = (" Left out of the levy: " + "; ".join(left) + ".") if left else ""
-            if key == "expenditure" and not insurance_on_pq(st.session_state) and insurance_expense_amount(st.session_state) > 1:
-                extra += " Insurance is still in the levy. On Income, choose Extra on the owner invoice."
+            covered = any(
+                float(r.get("yearly") or 0) > 0.5 and "insur" in ((r.get("desc") or "") + " " + (r.get("claim_against") or "")).lower()
+                for r in st.session_state.sections.get("fixed") or []
+            )
+            if key == "expenditure" and not insurance_on_pq(st.session_state) and not covered and insurance_expense_amount(st.session_state) > 1:
+                extra += " Insurance is in the levy. If owners pay it on the invoice, add it under Fixed monthly charges and Comes off this line."
             st.caption(f"On the books: {money(books)}. In the levy: {money(in_levy)}.{extra}")
         else:
             st.caption(f"Section net total: {money(sum_net(st.session_state.sections[key]))}  ·  Monthly total: {money(sum_net(st.session_state.sections[key]) / 12)}.")
@@ -8451,12 +8456,6 @@ def main():
             f"An estate line of {money(xanadu_left)} is still on Expenditure. "
             "There is no second levy. If owners pay that estate themselves, set that line to 0."
         )
-    if insurance_on_pq(st.session_state) is False and insurance_expense_amount(st.session_state) > 1:
-        st.info(
-            "Insurance is inside ordinary levies. If owners pay it as its own line on the invoice, "
-            "choose Extra on the owner invoice on the left."
-        )
-
     with st.sidebar:
         with st.expander("How it works", expanded=False):
             st.markdown("""**Save a section after you change it.** Nothing is kept until Save. Opening this note does not change a figure.
@@ -8470,12 +8469,11 @@ def main():
 6. **WeConnectU Actual vs Budget**, for last year's rands. Click Load Excel.
 7. **PQs and ratios.** Levies use the Ratio column. The reserve uses the PQ column. Both should add to 1. If the file has only one column, both use it, and the message says so. If every unit pays the same, type the number of units.
 8. **Current ordinary levy** for all units, one month. Not last year's levy divided by 12. If the Actual column is only part of a year, set the months. 12 means a full year.
-9. **Insurance.** Choose once. Inside the ordinary levy, or extra on the owner invoice. Do not type it again under fixed charges. If it is extra, it is its own line, split by the ratio, and it is not in the ordinary levy.
-10. **Reserve actual vs budget**, only if this complex has that file.
-11. **Reserve bank opening balance**, the first day of the actual year. Not today's balance.
-12. **Collected in the actual year**, what owners paid into the reserve.
-13. **How owners pay the reserve.** An extra line split by each unit's PQ, or the same amount for every unit. It is never inside the ordinary levy.
-14. **10-year plan.** Upload or paste it here. Check the grid on the 10-year plan tab, then Save.
+9. **Reserve actual vs budget**, only if this complex has that file.
+10. **Reserve bank opening balance**, the first day of the actual year. Not today's balance.
+11. **Collected in the actual year**, what owners paid into the reserve.
+12. **How owners pay the reserve.** An extra line split by each unit's PQ, or the same amount for every unit. It is never inside the ordinary levy.
+13. **10-year plan.** Upload or paste it here. Check the grid on the 10-year plan tab, then Save.
 
 ### Budget Explanation
 Ordinary levy only. The percentage is (this year minus last year) divided by last year. The rand sets the %. The % does not set the rand.
@@ -8485,7 +8483,7 @@ The reserve is on the PQ. CSOS is worked out per unit. A boat levy, or any other
 Levy income does not lower the ordinary levy. Another levy keeps its own %.
 Other income is shown. It does not lower the ordinary levy, and it is not in the surplus.
 A municipal recovery is typed under Recovery income, with a GL code and Comes off. It comes off the city bill. It is not added as income.
-A fixed charge is a set monthly amount. Pick Comes off. If that is blank, the amount is not used. The supplier bill stays. Only the part owners are not already paying goes into the ordinary levy.
+A fixed charge is a set monthly amount, the same for every unit. Pick Comes off. If that is blank, the amount is not used. The supplier bill stays. Only the part owners are not already paying goes into the ordinary levy. Insurance on the owner invoice is a fixed charge: name it, type the amount, and Comes off the insurance cost. If insurance stays inside the ordinary levy, leave it on Expenditure only.
 CSOS is always calculated. There is no tick. It is 2% of (that unit's monthly admin levy minus R500), maximum R40 a month. The admin levy is that unit's share of the ordinary levy by ratio.
 The meeting choice is not on this tab. The levy on the screen is what the costs need. Use After the meeting when the meeting chooses something else.
 
@@ -8670,46 +8668,6 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
         )
         box_help("months")
 
-        st.header("Insurance")
-        st.caption("Choose this once. Do not type it again under fixed charges.")
-        st.session_state.insurance_mode = st.radio(
-            "Insurance — how do owners pay it?",
-            ["levy", "pq"],
-            format_func=lambda x: (
-                "Inside the ordinary levy (no extra column on the invoice)"
-                if x == "levy"
-                else "Extra on the owner invoice (its own column)"
-            ),
-            index=0 if st.session_state.get("insurance_mode") != "pq" else 1,
-            help="Extra = we recover the premium from owners. It is NOT in ordinary levies. Part of levy = insurance expense stays in the admin levy.",
-        )
-        if st.session_state.insurance_mode == "pq":
-            prem = insurance_expense_amount(st.session_state)
-            last_rec = 0.0
-            for r in st.session_state.sections.get("levy") or []:
-                if family(r["desc"]) == "ins_bill" or re.search(r"insurance recovered|levy\s*[-–]\s*insurance", r["desc"], re.I):
-                    last_rec = float(r.get("actual") or 0)
-                    break
-            if "insurance_bill_yearly" not in st.session_state:
-                st.session_state.insurance_bill_yearly = 0.0
-            st.number_input(
-                "Insurance billed to owners this year (0 = use the premium)",
-                min_value=0.0,
-                step=100.0,
-                key="insurance_bill_yearly",
-                help="This is the PQ column. It is not a line under Levies.",
-            )
-            bill = insurance_bill_amount(st.session_state)
-            st.caption(
-                f"PQ Insurance column = {money(bill)} a year ({money(bill/12)} / month for the complex). "
-                f"Insurance expense {money(prem)} is left out of ordinary levies."
-            )
-            if last_rec and prem and last_rec + 1 < prem:
-                st.warning(
-                    f"Last year owners were billed {money(last_rec)} but the premium was {money(prem)}. "
-                    f"That is why recovery looks too small. This year we bill {money(bill)} on the PQ."
-                )
-
         st.header("Reserve fund")
         st.caption("Upload this only if the complex has a reserve actual-vs-budget file. Expenditure is not changed.")
         st.markdown("**Reserve actual vs budget**")
@@ -8885,7 +8843,6 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
             st.caption(f"CSOS is always calculated: 2% of (that unit's monthly admin levy minus R500), maximum R40 a month. This scheme's CSOS is {money(own)} a year ({money(own / 12)} a month). It is not in the ordinary levy %.")
         else:
             st.caption("CSOS is always calculated: 2% of (that unit's monthly admin levy minus R500), maximum R40 a month. Load the unit file to see this scheme's total. It is not in the ordinary levy %.")
-        st.caption("Insurance is chosen once, on the left. It is not set again here.")
 
         section_form(
             "levy",
@@ -8918,10 +8875,10 @@ On Download, **On the Excel sheet** chooses the GL, %, monthly and notes columns
         section_form(
             "fixed",
             "Fixed monthly charges on the owner invoice",
-            "A set monthly amount, the same for every unit, such as a garden contract. "
+            "A set monthly amount, the same for every unit, such as garden services or insurance on the owner invoice. "
             "Pick Comes off. If it is blank, the amount is not used. "
             "The supplier bill stays. Only the part owners are not already paying goes into the ordinary levy. "
-            "Do not put insurance here. Do not put a municipal recovery here.",
+            "Insurance on the invoice Comes off the insurance cost. Do not put a municipal recovery here.",
         )
 
     with tabs[1]:
