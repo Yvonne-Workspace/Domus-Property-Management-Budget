@@ -5027,7 +5027,7 @@ def generate_excel(state: dict) -> BytesIO:
         ws["AA1"].number_format = MONEY
         wb.defined_names.add(DefinedName(name="PayNow", attr_text="BUDGET!$AA$1"))
         ws.column_dimensions["AA"].hidden = True
-        if state.get("show_levy_pct"):
+        if True:
             ws.merge_cells("B5:D5")
             ws["B5"] = "Ordinary levy increase"
             ws["B5"].font = Font(name="Calibri", bold=True, size=14, color=NAVY)
@@ -9995,9 +9995,8 @@ Confirm the dates and the amount with the auditor or tax practitioner.
         st.checkbox(
             "Show %",
             key="show_pct",
-            help="Adds the % column, and the ordinary levy % above the meeting block. The reserve % stays on the Reserve sheet. The % follows the rand. It does not change the levy.",
+            help="Adds the % column on each line. The ordinary levy % is always at the top of the Budget sheet, and the reserve % is always at the top of the Reserve sheet. The % follows the rand. It does not change the levy.",
         )
-        st.session_state.show_levy_pct = bool(st.session_state.show_pct)
         st.checkbox(
             "Rand value",
             key="show_rand_value",
