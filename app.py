@@ -4148,9 +4148,8 @@ def generate_excel(state: dict) -> BytesIO:
         sheet.page_margins.right = 0.45
         sheet.page_margins.top = 0.4
         if state.get("show_estimate_note"):
-            months = int(state.get("actual_months") or 12)
-            months = min(12, max(1, months))
-            left = 12 - months
+            months = 10
+            left = 2
             # Rows 1–2 only. Row 3 is already merged on some sheets, and an overlap makes Excel repair the file.
             if not any(
                 mr.min_row <= 2 and mr.max_row >= 1 and mr.min_col <= 12 and mr.max_col >= 8
@@ -6619,6 +6618,7 @@ def init():
     ss.setdefault("estate_split", "equal")
     ss.setdefault("show_pct", False)
     ss.setdefault("show_levy_pct", False)
+    ss.setdefault("show_rand_value", True)
     ss.setdefault("show_gl_col", True)
     ss.setdefault("show_monthly", True)
     ss.setdefault("show_notes", True)
@@ -8644,7 +8644,7 @@ def main():
 2. **Complex Info.** The name, the logo and the financial year. The logo sits on the left of the Excel. Domus stays on the right. Restore does not keep the picture, so upload it again.
 3. **Info Upload.** Every PDF and Excel: the financial statement, WeConnectU Actual vs Budget, the PQ file, the reserve file, and the 10-year plan. If every unit pays the same, type the number of units here instead of a PQ file.
 4. **Financial.** The current ordinary levy for one month, the months in the Actual column, the reserve opening balance, what was collected, and how owners pay the reserve.
-5. **Excel sheet.** Yes or No for each column: GL code, %, Monthly, Notes, the levy increase % and the estimate notice. No hides it on the Excel. The levy does not change.
+5. **Excel sheet.** Yes or No for the GL code, Monthly and Notes. Show %, Rand value and the 10-month estimate are on the Download tab. None of these change the levy.
 
 ### Budget Explanation
 Two budgets, kept apart. The ordinary levy is one. The reserve fund is the other. The two percentages are not added together. Each tab is explained there.
@@ -8664,7 +8664,7 @@ Type a GL code where the column is shown. The Excel uses the same code.
 A breakdown adds up to the main line. The parts are not added again.
 The reserve contribution, the interest and the jobs stay on the Reserve fund tab.
 The 10-year plan is uploaded on the left, under Info Upload, and the jobs are checked on the Reserve fund tab.
-On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly, Notes, the levy increase % and the estimate notice. Then open Download and Build Excel file.
+On the left, **Excel sheet** is Yes or No for the GL code, Monthly and Notes. On Download, tick Show %, Rand value, or the 10-month estimate. Then Build Excel file.
 """)
 
         with st.expander("1. Keep your work", expanded=False):
@@ -8972,28 +8972,10 @@ On the left, **Excel sheet** is Yes or No for the GL code, the % column, Monthly
             )
 
         with st.expander("5. Excel sheet", expanded=False):
-            st.caption("Yes shows that column on the Excel. No hides it. This does not change the levy.")
+            st.caption("Yes shows that column on the Excel. No hides it. This does not change the levy. Show %, Rand value and the 10-month estimate are on the Download tab.")
             _excel_yes_no("Show the GL code on the Excel sheet?", "show_gl_col", True)
-            _excel_yes_no(
-                "Show the % column on the Excel sheet?",
-                "show_pct",
-                False,
-                "The % is worked out from Actual and Budgeted yearly. Changing the yellow rand changes the %. Typing a % does not change the rand.",
-            )
             _excel_yes_no("Show Monthly on the Excel sheet?", "show_monthly", True)
             _excel_yes_no("Show Notes on the Excel sheet?", "show_notes", True)
-            _excel_yes_no(
-                "Show the ordinary levy increase % on the Excel sheet?",
-                "show_levy_pct",
-                False,
-                "Puts the ordinary levy % above the meeting block on the Budget sheet only. The reserve % stays on the Reserve sheet.",
-            )
-            _excel_yes_no(
-                "Show the estimate notice on the Excel sheet?",
-                "show_estimate_note",
-                False,
-                "Adds a notice by the logo. It says the Actual totals are estimates, using the months typed under Financial.",
-            )
 
     if st.session_state.msg:
         st.success(st.session_state.msg)
@@ -10009,8 +9991,23 @@ Confirm the dates and the amount with the auditor or tax practitioner.
 
     with tabs[9]:
         st.subheader("Download Excel")
-        st.caption("Budget, Reserve, PQ and 10-year plan. Yellow cells are Budgeted Yearly. Type the rand. The levy follows the rand.")
-        st.caption("To show or hide a column, open Excel sheet on the left and click Yes or No. To leave a whole section off, such as Other Income, tick Do not show this section on the Excel sheet under that section. Then Build Excel file.")
+        st.caption("Budget, Reserve, PQ and 10-year plan. Yellow cells are Budgeted Yearly. The levy follows the rand.")
+        st.checkbox(
+            "Show %",
+            key="show_pct",
+            help="Adds the % column, and the ordinary levy % above the meeting block. The reserve % stays on the Reserve sheet. The % follows the rand. It does not change the levy.",
+        )
+        st.session_state.show_levy_pct = bool(st.session_state.show_pct)
+        st.checkbox(
+            "Rand value",
+            key="show_rand_value",
+            help="The amounts on the sheet stay in rand. Leave this on. It does not change the levy.",
+        )
+        st.checkbox(
+            "Include the estimate for 10 months",
+            key="show_estimate_note",
+            help="Adds a notice on the Budget sheet: the Actual column is an estimate, based on 10 months. It does not change the levy.",
+        )
         if not st.session_state.complex_name:
             st.warning("Type the complex name in the sidebar first.")
         elif st.button("Build Excel file", type="primary"):
